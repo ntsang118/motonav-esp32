@@ -7,10 +7,15 @@ import kotlin.math.*
 
 object Router {
 
-    fun fetchRoute(from: LatLon, to: LatLon): RouteData? {
+    fun fetchRoute(from: LatLon, to: LatLon): RouteData? = fetchRoutes(from, to).firstOrNull()
+
+    /**
+     * Lay danh sach toi da 3 tuyen duong thay the (VD: nhanh QL20, nhanh AH17...) tu OSRM.
+     */
+    fun fetchRoutes(from: LatLon, to: LatLon): List<RouteData> {
         val url = "https://router.project-osrm.org/route/v1/driving/" +
                 "${from.lon},${from.lat};${to.lon},${to.lat}" +
-                "?overview=full&geometries=geojson&steps=true"
+                "?alternatives=3&overview=full&geometries=geojson&steps=true"
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 10000
             readTimeout = 10000
@@ -18,47 +23,53 @@ object Router {
         }
         return try {
             val json = JSONObject(conn.inputStream.bufferedReader().readText())
-            val routes = json.optJSONArray("routes") ?: return null
-            if (routes.length() == 0) return null
-            val route = routes.getJSONObject(0)
+            val routes = json.optJSONArray("routes") ?: return emptyList()
+            val result = ArrayList<RouteData>(routes.length())
 
-            val coordsJson = route.getJSONObject("geometry").getJSONArray("coordinates")
-            val coords = ArrayList<LatLon>(coordsJson.length())
-            for (i in 0 until coordsJson.length()) {
-                val c = coordsJson.getJSONArray(i)
-                coords.add(LatLon(c.getDouble(1), c.getDouble(0)))
-            }
+            for (rIdx in 0 until routes.length()) {
+                val route = routes.getJSONObject(rIdx)
+                val coordsJson = route.getJSONObject("geometry").getJSONArray("coordinates")
+                val coords = ArrayList<LatLon>(coordsJson.length())
+                for (i in 0 until coordsJson.length()) {
+                    val c = coordsJson.getJSONArray(i)
+                    coords.add(LatLon(c.getDouble(1), c.getDouble(0)))
+                }
 
-            val steps = ArrayList<RouteStep>()
-            val legs = route.optJSONArray("legs")
-            if (legs != null && legs.length() > 0) {
-                val stepsJson = legs.getJSONObject(0).optJSONArray("steps")
-                if (stepsJson != null) {
-                    for (i in 0 until stepsJson.length()) {
-                        val s = stepsJson.getJSONObject(i)
-                        val m = s.getJSONObject("maneuver")
-                        val loc = m.getJSONArray("location")
-                        steps.add(
-                            RouteStep(
-                                lat = loc.getDouble(1),
-                                lon = loc.getDouble(0),
-                                type = m.optString("type", ""),
-                                modifier = m.optString("modifier", ""),
-                                name = s.optString("name", "")
+                val steps = ArrayList<RouteStep>()
+                val legs = route.optJSONArray("legs")
+                if (legs != null && legs.length() > 0) {
+                    val stepsJson = legs.getJSONObject(0).optJSONArray("steps")
+                    if (stepsJson != null) {
+                        for (i in 0 until stepsJson.length()) {
+                            val s = stepsJson.getJSONObject(i)
+                            val m = s.getJSONObject("maneuver")
+                            val loc = m.getJSONArray("location")
+                            steps.add(
+                                RouteStep(
+                                    lat = loc.getDouble(1),
+                                    lon = loc.getDouble(0),
+                                    type = m.optString("type", ""),
+                                    modifier = m.optString("modifier", ""),
+                                    name = s.optString("name", "")
+                                )
                             )
-                        )
+                        }
                     }
                 }
-            }
 
-            RouteData(
-                coords = coords,
-                steps = steps,
-                distanceMeters = route.optDouble("distance", 0.0),
-                destinationLabel = to.label.ifEmpty { "Điểm đến" }
-            )
+                result.add(
+                    RouteData(
+                        coords = coords,
+                        steps = steps,
+                        distanceMeters = route.optDouble("distance", 0.0),
+                        durationSeconds = route.optDouble("duration", 0.0),
+                        destinationLabel = to.label.ifEmpty { "Điểm đến" }
+                    )
+                )
+            }
+            result
         } catch (_: Exception) {
-            null
+            emptyList()
         } finally {
             conn.disconnect()
         }

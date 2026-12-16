@@ -37,6 +37,7 @@ class NavService : Service(), SensorEventListener {
         const val ACTION_START_SIM = "START_SIM"
         const val ACTION_TOGGLE_COMPASS = "TOGGLE_COMPASS"
         const val ACTION_TOGGLE_OVERVIEW = "TOGGLE_OVERVIEW"
+        const val ACTION_CYCLE_ROUTE = "CYCLE_ROUTE"
         const val ACTION_ZOOM_IN = "ZOOM_IN"
         const val ACTION_ZOOM_OUT = "ZOOM_OUT"
         const val ACTION_TOGGLE_THEME = "TOGGLE_THEME"
@@ -54,6 +55,8 @@ class NavService : Service(), SensorEventListener {
         @Volatile var overviewMode: Boolean = false
         @Volatile var darkMode: Boolean = false
         @Volatile var userZoomScale: Float = 1.0f
+        @Volatile var routeCount: Int = 0
+        @Volatile var routeIndex: Int = 0
         var onUiUpdate: (() -> Unit)? = null
     }
 
@@ -71,6 +74,7 @@ class NavService : Service(), SensorEventListener {
     @Volatile private var curHeading = 0f
     @Volatile private var curSpeedKmh = 0
     @Volatile private var destPos: LatLon? = null
+    @Volatile private var allRoutes: List<RouteData> = emptyList()
     @Volatile private var activeRoute: RouteData? = null
     @Volatile private var mode = "Chờ"
     @Volatile private var isSimulating = false
@@ -153,6 +157,14 @@ class NavService : Service(), SensorEventListener {
                 forceNextFrame()
                 onUiUpdate?.invoke()
             }
+            ACTION_CYCLE_ROUTE -> {
+                if (allRoutes.size > 1) {
+                    routeIndex = (routeIndex + 1) % allRoutes.size
+                    activeRoute = allRoutes[routeIndex]
+                    forceNextFrame()
+                    onUiUpdate?.invoke()
+                }
+            }
             ACTION_ZOOM_IN -> {
                 userZoomScale = (userZoomScale + 0.15f).coerceIn(0.65f, 1.75f)
                 forceNextFrame()
@@ -178,14 +190,17 @@ class NavService : Service(), SensorEventListener {
                         return@launch
                     }
                     destPos = resolved
-                    updateStats("Đang tính đường tới ${resolved.label}...")
-                    val route = Router.fetchRoute(curPos, resolved)
-                    if (route != null) {
-                        activeRoute = route
+                    updateStats("Đang tính các tuyến tới ${resolved.label}...")
+                    val routes = Router.fetchRoutes(curPos, resolved)
+                    if (routes.isNotEmpty()) {
+                        allRoutes = routes
+                        routeIndex = 0
+                        routeCount = routes.size
+                        activeRoute = routes[0]
                         forceNextFrame()
-                        val km = String.format("%.1f km", route.distanceMeters / 1000.0)
-                        updateNotification("Đang dẫn tới ${route.destinationLabel} ($km)")
-                        updateStats("Tuyến: ${route.destinationLabel} ($km)")
+                        val km = String.format("%.1f km", routes[0].distanceMeters / 1000.0)
+                        updateNotification("Đang dẫn tới ${routes[0].destinationLabel} ($km)")
+                        updateStats("Đã tìm thấy ${routes.size} tuyến tới ${routes[0].destinationLabel} ($km)")
                     } else {
                         updateStats("Lỗi tính đường tới ${resolved.label}")
                     }
@@ -311,21 +326,22 @@ class NavService : Service(), SensorEventListener {
             }
         }
 
-        // 3) Auto Re-route neu dung tuyen OSRM (khi Google Maps khong dan duong)
-        if (GMapNotificationListener.activeManeuver == null) {
-            val rt = activeRoute
-            val dst = destPos
-            val now = System.currentTimeMillis()
-            if (rt != null && dst != null && now - lastRerouteTime > 12_000L) {
-                val offDist = Router.distanceToRouteMeters(newPos, rt)
-                if (offDist > 40.0) {
-                    lastRerouteTime = now
-                    scope.launch {
-                        updateStats("Lệch tuyến (${offDist.toInt()}m), đang tính lại đường...")
-                        Router.fetchRoute(newPos, dst)?.let { newRt ->
-                            activeRoute = newRt
-                            forceNextFrame()
-                        }
+        // 3) Auto Re-route khi xe re sang nhanh khac (> 50m) - bat ca khi dang dong bo Google Maps
+        val rt = activeRoute
+        val dst = destPos
+        val now = System.currentTimeMillis()
+        if (rt != null && dst != null && now - lastRerouteTime > 12_000L) {
+            val offDist = Router.distanceToRouteMeters(newPos, rt)
+            if (offDist > 50.0) {
+                lastRerouteTime = now
+                scope.launch {
+                    val newRoutes = Router.fetchRoutes(newPos, dst)
+                    if (newRoutes.isNotEmpty()) {
+                        allRoutes = newRoutes
+                        routeIndex = 0
+                        routeCount = newRoutes.size
+                        activeRoute = newRoutes[0]
+                        forceNextFrame()
                     }
                 }
             }
@@ -392,15 +408,14 @@ class NavService : Service(), SensorEventListener {
                     forceDirty = false
                     val pos = curPos
                     val gmap = GMapNotificationListener.activeManeuver
-                    val rtForDraw = if (gmap != null) null else activeRoute
+                    // Luon ve vet duong xanh activeRoute (ke ca khi dong bo GMap) de nguoi dung nhin ro nhanh da chon
                     val maneuver = gmap ?: Router.nextManeuver(pos, activeRoute)
                     val limit = speedLimitProvider.currentLimitKmh
 
                     val (preview, jpg) = if (overviewMode) {
-                        // Che do Tong hanh trinh: luon ve ca activeRoute (neu da Share) de nhin toan tuyen
-                        renderer.renderOverview(pos, curSpeedKmh, limit, activeRoute, maneuver, darkMode)
+                        renderer.renderOverview(pos, curSpeedKmh, limit, activeRoute, maneuver, darkMode, altRoutes = allRoutes)
                     } else {
-                        renderer.render(pos, curHeading, curSpeedKmh, limit, rtForDraw, maneuver, userZoomScale, darkMode)
+                        renderer.render(pos, curHeading, curSpeedKmh, limit, activeRoute, maneuver, userZoomScale, darkMode)
                     }
                     latestPreview = preview
 

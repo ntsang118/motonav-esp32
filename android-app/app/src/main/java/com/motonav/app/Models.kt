@@ -20,6 +20,7 @@ data class RouteData(
     val coords: List<LatLon>,
     val steps: List<RouteStep>,
     val distanceMeters: Double,
+    val durationSeconds: Double = 0.0,
     val destinationLabel: String
 )
 

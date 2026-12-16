@@ -21,6 +21,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnTheme: Button
     private lateinit var btnCompass: Button
     private lateinit var btnOverview: Button
+    private lateinit var btnCycleRoute: Button
     private lateinit var etWifiIp: EditText
     private lateinit var etDestination: EditText
     private lateinit var ivPreview: ImageView
@@ -35,6 +36,7 @@ class MainActivity : AppCompatActivity() {
         btnTheme = findViewById(R.id.btnTheme)
         btnCompass = findViewById(R.id.btnCompass)
         btnOverview = findViewById(R.id.btnOverview)
+        btnCycleRoute = findViewById(R.id.btnCycleRoute)
         etWifiIp = findViewById(R.id.etWifiIp)
         etDestination = findViewById(R.id.etDestination)
         ivPreview = findViewById(R.id.ivPreview)
@@ -57,6 +59,10 @@ class MainActivity : AppCompatActivity() {
 
         btnOverview.setOnClickListener {
             sendServiceAction(NavService.ACTION_TOGGLE_OVERVIEW)
+        }
+
+        btnCycleRoute.setOnClickListener {
+            sendServiceAction(NavService.ACTION_CYCLE_ROUTE)
         }
 
         findViewById<Button>(R.id.btnZoomOut).setOnClickListener {
@@ -153,6 +159,13 @@ class MainActivity : AppCompatActivity() {
 
         btnOverview.text = if (NavService.overviewMode) "Tổng quan" else "Về giữa"
         btnOverview.setBackgroundColor(Color.parseColor(if (NavService.overviewMode) "#7C3AED" else "#1E3A5F"))
+
+        btnCycleRoute.text = if (NavService.routeCount > 1) {
+            "Tuyến ${NavService.routeIndex + 1}/${NavService.routeCount}"
+        } else {
+            "Tuyến 1"
+        }
+        btnCycleRoute.isEnabled = NavService.routeCount > 1
 
         tvConnBadge.text = NavService.latestConnText
         tvConnBadge.setBackgroundColor(if (NavService.latestConnOk) Color.parseColor("#0D4A35") else Color.parseColor("#2B3644"))
