@@ -100,8 +100,18 @@
                     android:id="@+id/btnCompass"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:layout_marginEnd="6dp"
                     android:backgroundTint="#334155"
-                    android:text="Hướng: GPS"
+                    android:text="GPS"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF" />
+
+                <Button
+                    android:id="@+id/btnOverview"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:backgroundTint="#1E3A5F"
+                    android:text="Về giữa"
                     android:textAllCaps="false"
                     android:textColor="#FFFFFF" />
             </LinearLayout>

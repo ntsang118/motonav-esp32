@@ -16,13 +16,15 @@ import java.util.concurrent.TimeUnit
 @SuppressLint("MissingPermission")
 class BleSender(
     private val context: Context,
-    private val onStatusChange: (connected: Boolean, text: String) -> Unit
+    private val onStatusChange: (connected: Boolean, text: String) -> Unit,
+    private val onRemoteCommand: (cmd: Int) -> Unit = {}
 ) {
     companion object {
         val SERVICE_UUID: UUID = UUID.fromString("7a1f0001-5d3c-4b6e-9a2e-3f0c1d2b4a50")
         val RX_CHAR_UUID: UUID = UUID.fromString("7a1f0002-5d3c-4b6e-9a2e-3f0c1d2b4a50")
         val TX_CHAR_UUID: UUID = UUID.fromString("7a1f0003-5d3c-4b6e-9a2e-3f0c1d2b4a50")
         val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+        const val CMD_TOGGLE_OVERVIEW = 0x20
     }
 
     private val adapter: BluetoothAdapter? by lazy {
@@ -131,11 +133,25 @@ class BleSender(
 
         @Deprecated("Deprecated in API 33")
         override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic) {
-            if (c.uuid == TX_CHAR_UUID) ackLatch?.countDown()
+            if (c.uuid == TX_CHAR_UUID) {
+                @Suppress("DEPRECATION")
+                handleTxBytes(c.value)
+            }
         }
 
         override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray) {
-            if (c.uuid == TX_CHAR_UUID) ackLatch?.countDown()
+            if (c.uuid == TX_CHAR_UUID) {
+                handleTxBytes(value)
+            }
+        }
+
+        private fun handleTxBytes(value: ByteArray?) {
+            val b = value?.firstOrNull()?.toInt()?.and(0xFF) ?: return
+            if (b == 0x06 || b == 0x15) {
+                ackLatch?.countDown()
+            } else {
+                onRemoteCommand(b)
+            }
         }
     }
 

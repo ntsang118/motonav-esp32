@@ -19,6 +19,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvConnBadge: TextView
     private lateinit var btnGMapSync: Button
     private lateinit var btnCompass: Button
+    private lateinit var btnOverview: Button
     private lateinit var etWifiIp: EditText
     private lateinit var etDestination: EditText
     private lateinit var ivPreview: ImageView
@@ -31,6 +32,7 @@ class MainActivity : AppCompatActivity() {
         tvConnBadge = findViewById(R.id.tvConnBadge)
         btnGMapSync = findViewById(R.id.btnGMapSync)
         btnCompass = findViewById(R.id.btnCompass)
+        btnOverview = findViewById(R.id.btnOverview)
         etWifiIp = findViewById(R.id.etWifiIp)
         etDestination = findViewById(R.id.etDestination)
         ivPreview = findViewById(R.id.ivPreview)
@@ -45,6 +47,10 @@ class MainActivity : AppCompatActivity() {
 
         btnCompass.setOnClickListener {
             sendServiceAction(NavService.ACTION_TOGGLE_COMPASS)
+        }
+
+        btnOverview.setOnClickListener {
+            sendServiceAction(NavService.ACTION_TOGGLE_OVERVIEW)
         }
 
         findViewById<Button>(R.id.btnConnectBle).setOnClickListener {
@@ -125,8 +131,11 @@ class MainActivity : AppCompatActivity() {
         btnGMapSync.text = if (hasNotifAccess) "GMap Sync: ĐÃ BẬT" else "Bật đồng bộ GMap"
         btnGMapSync.setBackgroundColor(Color.parseColor(if (hasNotifAccess) "#0B6E4F" else "#B45309"))
 
-        btnCompass.text = if (NavService.compassEnabled) "Hướng: La bàn" else "Hướng: GPS"
+        btnCompass.text = if (NavService.compassEnabled) "La bàn" else "GPS"
         btnCompass.setBackgroundColor(Color.parseColor(if (NavService.compassEnabled) "#1E3A5F" else "#334155"))
+
+        btnOverview.text = if (NavService.overviewMode) "Tổng quan" else "Về giữa"
+        btnOverview.setBackgroundColor(Color.parseColor(if (NavService.overviewMode) "#7C3AED" else "#1E3A5F"))
 
         tvConnBadge.text = NavService.latestConnText
         tvConnBadge.setBackgroundColor(if (NavService.latestConnOk) Color.parseColor("#0D4A35") else Color.parseColor("#2B3644"))

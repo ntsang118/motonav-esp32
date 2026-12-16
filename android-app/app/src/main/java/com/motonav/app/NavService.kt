@@ -36,6 +36,7 @@ class NavService : Service(), SensorEventListener {
         const val ACTION_START_GPS = "START_GPS"
         const val ACTION_START_SIM = "START_SIM"
         const val ACTION_TOGGLE_COMPASS = "TOGGLE_COMPASS"
+        const val ACTION_TOGGLE_OVERVIEW = "TOGGLE_OVERVIEW"
         const val ACTION_STOP = "STOP"
 
         const val EXTRA_WIFI_IP = "wifi_ip"
@@ -47,6 +48,7 @@ class NavService : Service(), SensorEventListener {
         @Volatile var latestConnOk: Boolean = false
         // Mac dinh TAT la ban de bo dien thoai trong tui quan khong bi xoay bay; dung 100% GPS heading!
         @Volatile var compassEnabled: Boolean = false
+        @Volatile var overviewMode: Boolean = false
         var onUiUpdate: (() -> Unit)? = null
     }
 
@@ -86,11 +88,21 @@ class NavService : Service(), SensorEventListener {
         super.onCreate()
         createNotificationChannel()
         renderer = MapRenderer(this)
-        bleSender = BleSender(this) { ok, text ->
-            latestConnOk = ok
-            latestConnText = text
-            onUiUpdate?.invoke()
-        }
+        bleSender = BleSender(
+            context = this,
+            onStatusChange = { ok, text ->
+                latestConnOk = ok
+                latestConnText = text
+                onUiUpdate?.invoke()
+            },
+            onRemoteCommand = { cmd ->
+                if (cmd == BleSender.CMD_TOGGLE_OVERVIEW) {
+                    overviewMode = !overviewMode
+                    forceNextFrame()
+                    onUiUpdate?.invoke()
+                }
+            }
+        )
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MotoNav::NavWakeLock")
         locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
@@ -129,6 +141,11 @@ class NavService : Service(), SensorEventListener {
             ACTION_TOGGLE_COMPASS -> {
                 compassEnabled = !compassEnabled
                 if (compassEnabled && !isSimulating) startCompass() else stopCompass()
+                onUiUpdate?.invoke()
+            }
+            ACTION_TOGGLE_OVERVIEW -> {
+                overviewMode = !overviewMode
+                forceNextFrame()
                 onUiUpdate?.invoke()
             }
             ACTION_SET_DEST -> {
@@ -359,7 +376,12 @@ class NavService : Service(), SensorEventListener {
                     val maneuver = gmap ?: Router.nextManeuver(pos, activeRoute)
                     val limit = speedLimitProvider.currentLimitKmh
 
-                    val (preview, jpg) = renderer.render(pos, curHeading, curSpeedKmh, limit, rtForDraw, maneuver)
+                    val (preview, jpg) = if (overviewMode) {
+                        // Che do Tong hanh trinh: luon ve ca activeRoute (neu da Share) de nhin toan tuyen
+                        renderer.renderOverview(pos, curSpeedKmh, limit, activeRoute, maneuver)
+                    } else {
+                        renderer.render(pos, curHeading, curSpeedKmh, limit, rtForDraw, maneuver)
+                    }
                     latestPreview = preview
 
                     val sent = if (useWifi) {
@@ -379,7 +401,7 @@ class NavService : Service(), SensorEventListener {
                             )
                     val sendStr = if (sent) "Đã gửi" else "Chờ ESP32"
                     val limitStr = limit?.let { "$it km/h" } ?: "--"
-                    val headMode = if (compassEnabled) "La bàn" else "GPS (Túi quần)"
+                    val headMode = if (overviewMode) "Tổng hành trình" else if (compassEnabled) "Về giữa (La bàn)" else "Về giữa (GPS)"
                     updateStats(
                         "Chế độ: $mode • $headMode\n" +
                                 "Nguồn: $sourceStr\n" +

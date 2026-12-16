@@ -139,8 +139,11 @@ class MapRenderer(context: Context) {
         return Pair(x, y)
     }
 
-    private fun getTileBitmap(tx: Int, ty: Int): Bitmap? {
-        val key = "${ZOOM}_${tx}_${ty}"
+    private fun getTileBitmap(z: Int, tx: Int, ty: Int): Bitmap? {
+        val maxIdx = (1 shl z)
+        if (ty < 0 || ty >= maxIdx) return null
+        val wrappedTx = ((tx % maxIdx) + maxIdx) % maxIdx
+        val key = "${z}_${wrappedTx}_${ty}"
         memCache.get(key)?.let { return it }
 
         val file = File(tileDir, "$key.png")
@@ -152,7 +155,7 @@ class MapRenderer(context: Context) {
         }
 
         return try {
-            val url = "https://tile.openstreetmap.org/$ZOOM/$tx/$ty.png"
+            val url = "https://tile.openstreetmap.org/$z/$wrappedTx/$ty.png"
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 5000
                 readTimeout = 5000
@@ -167,6 +170,121 @@ class MapRenderer(context: Context) {
         } catch (_: Exception) {
             null
         }
+    }
+
+    /**
+     * Ve che do "Tong hanh trinh" (Overview): thu phong vua khit toan tuyen (huong Bac len tren),
+     * ve ghin do diem dich + vi tri xe hien tai. Neu chua co tuyen thi thu nho zoom 13 quanh xe.
+     */
+    fun renderOverview(
+        pos: LatLon,
+        speedKmh: Int,
+        speedLimitKmh: Int?,
+        route: RouteData?,
+        maneuver: NextManeuver,
+        jpegQuality: Int = 66
+    ): Pair<Bitmap, ByteArray> {
+        val mapH = HEIGHT - BAR_H
+        val centerScreenX = WIDTH / 2f
+        val centerScreenY = BAR_H + mapH / 2f
+
+        var overviewZoom = 13
+        var centerLat = pos.lat
+        var centerLon = pos.lon
+
+        if (route != null && route.coords.size >= 2) {
+            var minLat = pos.lat
+            var maxLat = pos.lat
+            var minLon = pos.lon
+            var maxLon = pos.lon
+            for (pt in route.coords) {
+                if (pt.lat < minLat) minLat = pt.lat
+                if (pt.lat > maxLat) maxLat = pt.lat
+                if (pt.lon < minLon) minLon = pt.lon
+                if (pt.lon > maxLon) maxLon = pt.lon
+            }
+            centerLat = (minLat + maxLat) / 2.0
+            centerLon = (minLon + maxLon) / 2.0
+
+            // Chon zoom lon nhat (15..6) sao cho toan tuyen nam gon trong 320x190 voi le 28px
+            overviewZoom = 6
+            for (z in 15 downTo 6) {
+                val (x1, y1) = latLonToGlobalPx(maxLat, minLon, z)
+                val (x2, y2) = latLonToGlobalPx(minLat, maxLon, z)
+                if (abs(x2 - x1) <= (WIDTH - 56) && abs(y2 - y1) <= (mapH - 44)) {
+                    overviewZoom = z
+                    break
+                }
+            }
+        }
+
+        val (cx, cy) = latLonToGlobalPx(centerLat, centerLon, overviewZoom)
+        canvas.drawRect(0f, 0f, WIDTH.toFloat(), HEIGHT.toFloat(), paintBg)
+
+        // 1) Ban do nen OSM huong Bac len tren
+        canvas.save()
+        canvas.clipRect(0, BAR_H, WIDTH, HEIGHT)
+        canvas.translate(centerScreenX, centerScreenY)
+
+        val cxTile = floor(cx / TILE_SIZE).toInt()
+        val cyTile = floor(cy / TILE_SIZE).toInt()
+        for (dx in -1..1) {
+            for (dy in -1..1) {
+                val tx = cxTile + dx
+                val ty = cyTile + dy
+                val bmp = getTileBitmap(overviewZoom, tx, ty) ?: continue
+                canvas.drawBitmap(bmp, (tx * TILE_SIZE - cx).toFloat(), (ty * TILE_SIZE - cy).toFloat(), null)
+            }
+        }
+
+        // 2) Ve toan bo tuyen duong xanh + ghim do diem dich
+        if (route != null && route.coords.size >= 2) {
+            val path = Path()
+            val step = max(1, route.coords.size / 250)
+            var idx = 0
+            while (idx < route.coords.size) {
+                val pt = route.coords[idx]
+                val (gx, gy) = latLonToGlobalPx(pt.lat, pt.lon, overviewZoom)
+                val rx = (gx - cx).toFloat()
+                val ry = (gy - cy).toFloat()
+                if (idx == 0) path.moveTo(rx, ry) else path.lineTo(rx, ry)
+                idx += step
+            }
+            val last = route.coords.last()
+            val (lx, ly) = latLonToGlobalPx(last.lat, last.lon, overviewZoom)
+            val destX = (lx - cx).toFloat()
+            val destY = (ly - cy).toFloat()
+            path.lineTo(destX, destY)
+
+            paintRouteBorder.strokeWidth = 8f
+            paintRouteFill.strokeWidth = 5f
+            canvas.drawPath(path, paintRouteBorder)
+            canvas.drawPath(path, paintRouteFill)
+            paintRouteBorder.strokeWidth = 12f
+            paintRouteFill.strokeWidth = 8f
+
+            // Ghim do diem dich
+            val pinPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(220, 38, 38) }
+            canvas.drawCircle(destX, destY - 8f, 8f, pinPaint)
+            canvas.drawCircle(destX, destY - 8f, 3.2f, paintWhite)
+        }
+
+        // 3) Cham xanh vi tri xe hien tai
+        val (bx, by) = latLonToGlobalPx(pos.lat, pos.lon, overviewZoom)
+        val bikeRx = (bx - cx).toFloat()
+        val bikeRy = (by - cy).toFloat()
+        canvas.drawCircle(bikeRx, bikeRy, 8f, paintWhite)
+        canvas.drawCircle(bikeRx, bikeRy, 6f, paintPuckArrow)
+        canvas.restore()
+
+        // 4) Thanh chi dan tren cung + nhan "TONG QUAN"
+        drawTopBar(maneuver, badgeOverride = "TỔNG QUAN")
+        drawSpeedCluster(speedKmh, speedLimitKmh)
+
+        val baos = ByteArrayOutputStream(16384)
+        frameBitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality, baos)
+        val previewCopy = frameBitmap.copy(Bitmap.Config.ARGB_8888, false)
+        return Pair(previewCopy, baos.toByteArray())
     }
 
     fun render(
@@ -200,7 +318,7 @@ class MapRenderer(context: Context) {
             for (dy in -2..1) {
                 val tx = cxTile + dx
                 val ty = cyTile + dy
-                val bmp = getTileBitmap(tx, ty) ?: continue
+                val bmp = getTileBitmap(ZOOM, tx, ty) ?: continue
                 val px = (tx * TILE_SIZE - cx).toFloat()
                 val py = (ty * TILE_SIZE - cy).toFloat()
                 canvas.drawBitmap(bmp, px, py, null)
@@ -229,6 +347,30 @@ class MapRenderer(context: Context) {
         canvas.restore()
 
         // 3) Thanh chi dan xanh la phia tren (320x50)
+        drawTopBar(maneuver, badgeOverride = null)
+
+        // 4) Bieu tuong xe
+        canvas.drawCircle(bikeX, bikeY, 12f, paintWhite)
+        canvas.drawCircle(bikeX, bikeY, 12f, paintPuckBorder)
+        val puckPath = Path().apply {
+            moveTo(bikeX, bikeY - 7.5f)
+            lineTo(bikeX - 5.5f, bikeY + 5.5f)
+            lineTo(bikeX, bikeY + 2.5f)
+            lineTo(bikeX + 5.5f, bikeY + 5.5f)
+            close()
+        }
+        canvas.drawPath(puckPath, paintPuckArrow)
+
+        // 5) Cum toc do + Bien bao gioi han toc do
+        drawSpeedCluster(speedKmh, speedLimitKmh)
+
+        val baos = ByteArrayOutputStream(16384)
+        frameBitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality, baos)
+        val previewCopy = frameBitmap.copy(Bitmap.Config.ARGB_8888, false)
+        return Pair(previewCopy, baos.toByteArray())
+    }
+
+    private fun drawTopBar(maneuver: NextManeuver, badgeOverride: String?) {
         canvas.drawRect(0f, 0f, WIDTH.toFloat(), BAR_H.toFloat(), paintBar)
         if (maneuver.customIcon != null) {
             canvas.drawBitmap(maneuver.customIcon, 8f, 4f, null)
@@ -244,28 +386,16 @@ class MapRenderer(context: Context) {
         canvas.drawText(distStr, 58f, 23f, paintDistText)
         canvas.drawText(maneuver.streetName.take(30), 58f, 42f, paintStreetText)
 
-        // ETA o goc tren phai neu co tu Google Maps
-        if (!maneuver.etaText.isNullOrBlank()) {
-            val etaShort = maneuver.etaText.take(18)
-            val w = paintEtaText.measureText(etaShort) + 12f
+        val rightText = badgeOverride ?: maneuver.etaText?.take(18)
+        if (!rightText.isNullOrBlank()) {
+            val w = paintEtaText.measureText(rightText) + 12f
             val r = RectF(WIDTH - w - 6f, 6f, WIDTH - 6f, 24f)
             canvas.drawRoundRect(r, 6f, 6f, paintEtaBg)
-            canvas.drawText(etaShort, WIDTH - 12f, 19f, paintEtaText)
+            canvas.drawText(rightText, WIDTH - 12f, 19f, paintEtaText)
         }
+    }
 
-        // 4) Bieu tuong xe
-        canvas.drawCircle(bikeX, bikeY, 12f, paintWhite)
-        canvas.drawCircle(bikeX, bikeY, 12f, paintPuckBorder)
-        val puckPath = Path().apply {
-            moveTo(bikeX, bikeY - 7.5f)
-            lineTo(bikeX - 5.5f, bikeY + 5.5f)
-            lineTo(bikeX, bikeY + 2.5f)
-            lineTo(bikeX + 5.5f, bikeY + 5.5f)
-            close()
-        }
-        canvas.drawPath(puckPath, paintPuckArrow)
-
-        // 5) Cum toc do + Bien bao gioi han toc do (goc duoi trai)
+    private fun drawSpeedCluster(speedKmh: Int, speedLimitKmh: Int?) {
         val overSpeed = speedLimitKmh != null && speedKmh > speedLimitKmh
         val speedRect = RectF(8f, 192f, 58f, 232f)
         canvas.drawRoundRect(speedRect, 8f, 8f, if (overSpeed) paintSpeedWarnBg else paintSpeedBg)
@@ -273,7 +403,6 @@ class MapRenderer(context: Context) {
         canvas.drawText(speedKmh.toString(), 33f, 214f, if (overSpeed) paintSpeedNumWarn else paintSpeedNum)
         canvas.drawText("km/h", 33f, 227f, if (overSpeed) paintSpeedUnitWarn else paintSpeedUnit)
 
-        // Bien tron vien do gioi han toc do chuan VN (VD: 50 / 60)
         if (speedLimitKmh != null) {
             val lx = 84f
             val ly = 212f
@@ -281,11 +410,6 @@ class MapRenderer(context: Context) {
             canvas.drawCircle(lx, ly, 17f, paintLimitRing)
             canvas.drawText(speedLimitKmh.toString(), lx, ly + 6f, paintLimitNum)
         }
-
-        val baos = ByteArrayOutputStream(16384)
-        frameBitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality, baos)
-        val previewCopy = frameBitmap.copy(Bitmap.Config.ARGB_8888, false)
-        return Pair(previewCopy, baos.toByteArray())
     }
 
     private fun drawTurnArrow(arrow: TurnArrow) {

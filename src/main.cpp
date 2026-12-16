@@ -5,6 +5,12 @@
 
 #define MAX_JPG_SIZE (48 * 1024)  // 48 KB du cho anh JPEG 240x320 chat luong cao
 
+// Nut bam chuyen che do "Ve giua" <-> "Tong hanh trinh"
+// Ho tro song song: nut BOOT co san tren board ESP32 (GPIO 0) va nut ngoai noi GPIO 32 <-> GND
+#define BTN_BOOT_PIN 0
+#define BTN_EXT_PIN  32
+#define CMD_TOGGLE_OVERVIEW 0x20
+
 // BLE UUIDs (dong bo voi App Android MotoNav)
 #define SERVICE_UUID "7a1f0001-5d3c-4b6e-9a2e-3f0c1d2b4a50"
 #define RX_CHAR_UUID "7a1f0002-5d3c-4b6e-9a2e-3f0c1d2b4a50"
@@ -151,6 +157,9 @@ void setup() {
   Serial.begin(115200);
   delay(100);
 
+  pinMode(BTN_BOOT_PIN, INPUT_PULLUP);
+  pinMode(BTN_EXT_PIN, INPUT_PULLUP);
+
   tft.init();
   tft.setRotation(1); // Man hinh ngang 320x240 (doi thanh 3 neu muon lat nguoc 180 do)
   tft.fillScreen(TFT_BLACK);
@@ -174,6 +183,21 @@ void setup() {
 }
 
 void loop() {
+  // Kiem tra nut bam vat ly (BOOT GPIO 0 hoac nut ngoai GPIO 32)
+  static uint32_t lastBtnMs = 0;
+  static bool lastPressed = false;
+  bool pressed = (digitalRead(BTN_BOOT_PIN) == LOW) || (digitalRead(BTN_EXT_PIN) == LOW);
+  if (pressed && !lastPressed && (millis() - lastBtnMs > 280)) {
+    lastBtnMs = millis();
+    Serial.println("[BTN] Chuyen che do Ve giua <-> Tong hanh trinh");
+    if (bleConnected && pTxChar) {
+      uint8_t cmd = CMD_TOGGLE_OVERVIEW;
+      pTxChar->setValue(&cmd, 1);
+      pTxChar->notify();
+    }
+  }
+  lastPressed = pressed;
+
   if (bleStateChanged) {
     bleStateChanged = false;
     if (bleConnected) {
