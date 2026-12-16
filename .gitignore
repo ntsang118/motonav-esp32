@@ -1,0 +1,12 @@
+# Khong push mat khau WiFi len GitHub!
+src/wifi_config.h
+
+# Thu muc build va cache
+.pio/
+tools/tile_cache/
+android-app/.gradle/
+android-app/build/
+android-app/app/build/
+android-app/local.properties
+*.iml
+.idea/

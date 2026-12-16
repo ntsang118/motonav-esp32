@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>MotoNav – Dẫn đường ESP32 (BLE)</title>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --card: #19222c;
+      --accent: #1a73e8;
+      --green: #0b6e4f;
+      --text: #eef2f6;
+      --muted: #8b9bb0;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+    body {
+      margin: 0; padding: 12px; background: var(--bg); color: var(--text);
+      display: flex; flex-direction: column; gap: 10px; max-width: 480px; margin-inline: auto;
+    }
+    h1 { margin: 0; font-size: 18px; display: flex; align-items: center; justify-content: space-between; }
+    .badge { font-size: 12px; padding: 3px 8px; border-radius: 999px; background: #2b3644; color: var(--muted); }
+    .badge.ok { background: #0d4a35; color: #6ef3c5; }
+    .card { background: var(--card); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+    .row { display: flex; gap: 8px; }
+    input {
+      flex: 1; padding: 10px 12px; border-radius: 8px; border: 1px solid #2e3b4e;
+      background: #101720; color: var(--text); font-size: 15px; outline: none;
+    }
+    button {
+      padding: 10px 14px; border: none; border-radius: 8px; font-weight: 600; font-size: 14px;
+      cursor: pointer; color: #fff; background: var(--accent);
+    }
+    button.green { background: var(--green); }
+    button.gray { background: #334155; }
+    button.red { background: #c62828; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    #results { display: flex; flex-direction: column; gap: 4px; max-height: 180px; overflow-y: auto; }
+    .res-item {
+      padding: 8px 10px; border-radius: 6px; background: #101720; font-size: 13px; cursor: pointer;
+      border: 1px solid #243040;
+    }
+    .res-item:hover { border-color: var(--accent); }
+    .preview-wrap { display: flex; justify-content: center; align-items: center; gap: 12px; }
+    canvas {
+      border-radius: 10px; border: 2px solid #2e3b4e; background: #000;
+      width: 180px; height: 240px;
+    }
+    .stats { font-size: 12px; color: var(--muted); line-height: 1.6; flex: 1; }
+    .stats b { color: var(--text); }
+    #oledOverlay {
+      position: fixed; inset: 0; background: #000; color: #2a2a2a;
+      display: none; flex-direction: column; align-items: center; justify-content: center;
+      z-index: 9999; text-align: center; padding: 24px; user-select: none;
+    }
+  </style>
+</head>
+<body>
+  <h1>
+    <span>MotoNav ESP32</span>
+    <span id="bleBadge" class="badge">BLE: Chưa kết nối</span>
+  </h1>
+
+  <div class="card">
+    <div class="row">
+      <button id="btnBle" class="green" style="flex:1">Kết nối BLE MotoNav</button>
+      <button id="btnBlack" class="gray">Màn đen tiết kiệm pin</button>
+    </div>
+    <div class="row">
+      <input id="searchInput" type="text" placeholder="Nhập điểm đến (VD: Chợ Bến Thành)..." />
+      <button id="btnSearch">Tìm</button>
+    </div>
+    <div id="results"></div>
+    <div class="row">
+      <button id="btnGps" style="flex:1">Chạy GPS thật</button>
+      <button id="btnSim" class="gray" style="flex:1">Chạy mô phỏng</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="preview-wrap">
+      <canvas id="mapCanvas" width="240" height="320"></canvas>
+      <div class="stats">
+        <div>Trạng thái: <b id="stMode">Chờ</b></div>
+        <div>Tốc độ: <b id="stSpeed">0 km/h</b></div>
+        <div>Khung hình: <b id="stFps">0.0 FPS</b></div>
+        <div>Dung lượng: <b id="stSize">0 KB</b></div>
+        <div>Hướng đi: <b id="stHead">0°</b></div>
+        <div id="stRoute" style="margin-top:6px;color:#6ef3c5;">Chưa có tuyến</div>
+      </div>
+    </div>
+  </div>
+
+  <div id="oledOverlay">
+    <div style="font-size:18px;font-weight:600;">Đang dẫn đường sang ESP32...</div>
+    <div style="font-size:13px;margin-top:8px;">Chạm đúp để mở lại màn hình</div>
+  </div>
+
+<script>
+const SERVICE_UUID = '7a1f0001-5d3c-4b6e-9a2e-3f0c1d2b4a50';
+const RX_CHAR_UUID = '7a1f0002-5d3c-4b6e-9a2e-3f0c1d2b4a50';
+const TX_CHAR_UUID = '7a1f0003-5d3c-4b6e-9a2e-3f0c1d2b4a50';
+
+const ZOOM = 17;
+const TILE_SIZE = 256;
+const BLE_CHUNK = 180; // An toan cho moi may Android (MTU >= 247)
+
+const canvas = document.getElementById('mapCanvas');
+const ctx = canvas.getContext('2d');
+const bleBadge = document.getElementById('bleBadge');
+
+let bleDevice = null, rxChar = null, txChar = null;
+let ackResolve = null;
+let sendingFrame = false;
+let wakeLock = null;
+
+// Trang thai vi tri & tuyen duong
+let curLat = 10.77250, curLon = 106.69805, curHeading = 45, curSpeed = 0;
+let routeCoords = []; // [[lon, lat], ...]
+let routeSteps = [];  // [{lat, lon, type, modifier, name}]
+let tileCache = new Map();
+let gpsWatchId = null;
+let simTimer = null;
+let simIndex = 0;
+let lastFrameTime = 0;
+let framesSent = 0, fpsWindowStart = performance.now();
+
+// ---------- Tile OpenStreetMap ----------
+function latLonToGlobalPx(lat, lon, z = ZOOM) {
+  const latRad = lat * Math.PI / 180;
+  const n = Math.pow(2, z);
+  const x = (lon + 180) / 360 * n * TILE_SIZE;
+  const y = (1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2 * n * TILE_SIZE;
+  return { x, y };
+}
+
+function getTile(tx, ty) {
+  const key = `${ZOOM}_${tx}_${ty}`;
+  if (tileCache.has(key)) return tileCache.get(key);
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.src = `https://tile.openstreetmap.org/${ZOOM}/${tx}/${ty}.png`;
+  const entry = { img, loaded: false };
+  img.onload = () => { entry.loaded = true; };
+  tileCache.set(key, entry);
+  if (tileCache.size > 120) {
+    const firstKey = tileCache.keys().next().value;
+    tileCache.delete(firstKey);
+  }
+  return entry;
+}
+
+function haversineM(lat1, lon1, lat2, lon2) {
+  const R = 6371000;
+  const dLat = (lat2 - lat1) * Math.PI / 180;
+  const dLon = (lon2 - lon1) * Math.PI / 180;
+  const a = Math.sin(dLat/2)**2 + Math.cos(lat1*Math.PI/180)*Math.cos(lat2*Math.PI/180)*Math.sin(dLon/2)**2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function bearingDeg(lat1, lon1, lat2, lon2) {
+  const p1 = lat1 * Math.PI / 180, p2 = lat2 * Math.PI / 180;
+  const dl = (lon2 - lon1) * Math.PI / 180;
+  const y = Math.sin(dl) * Math.cos(p2);
+  const x = Math.cos(p1)*Math.sin(p2) - Math.sin(p1)*Math.cos(p2)*Math.cos(dl);
+  return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+}
+
+// ---------- Ve khung hinh 240x320 kieu Google Maps ----------
+function getNextStepInfo() {
+  if (!routeSteps.length) return { dist: 0, text: 'MotoNav San sang', arrow: 'straight' };
+  let best = routeSteps[0], minD = Infinity;
+  for (const s of routeSteps) {
+    const d = haversineM(curLat, curLon, s.lat, s.lon);
+    if (d > 12 && d < minD) { minD = d; best = s; }
+  }
+  if (!isFinite(minD)) minD = haversineM(curLat, curLon, best.lat, best.lon);
+  let arrow = 'straight';
+  const mod = (best.modifier || '').toLowerCase();
+  if (mod.includes('right')) arrow = 'right';
+  else if (mod.includes('left')) arrow = 'left';
+  else if (mod.includes('uturn')) arrow = 'uturn';
+  return { dist: Math.round(minD), text: best.name || 'Đi thẳng', arrow };
+}
+
+function renderMapCanvas() {
+  const bikeX = 120, bikeY = 248; // Vi tri xe tren man 240x320
+  const center = latLonToGlobalPx(curLat, curLon);
+
+  ctx.fillStyle = '#1b222c';
+  ctx.fillRect(0, 0, 240, 320);
+
+  // 1) Ve ban do OSM xoay heading-up
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 56, 240, 264);
+  ctx.clip();
+
+  ctx.translate(bikeX, bikeY);
+  ctx.rotate(-curHeading * Math.PI / 180);
+
+  const cxTile = Math.floor(center.x / TILE_SIZE);
+  const cyTile = Math.floor(center.y / TILE_SIZE);
+  for (let dx = -2; dx <= 2; dx++) {
+    for (let dy = -2; dy <= 2; dy++) {
+      const tx = cxTile + dx, ty = cyTile + dy;
+      const t = getTile(tx, ty);
+      const px = tx * TILE_SIZE - center.x;
+      const py = ty * TILE_SIZE - center.y;
+      if (t.loaded) {
+        ctx.drawImage(t.img, px, py);
+      }
+    }
+  }
+
+  // 2) Ve tuyen duong xanh Google Maps
+  if (routeCoords.length >= 2) {
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    const drawRoutePath = () => {
+      ctx.beginPath();
+      for (let i = 0; i < routeCoords.length; i++) {
+        const p = latLonToGlobalPx(routeCoords[i][1], routeCoords[i][0]);
+        const x = p.x - center.x, y = p.y - center.y;
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    };
+    ctx.strokeStyle = '#1967d2'; ctx.lineWidth = 12; drawRoutePath();
+    ctx.strokeStyle = '#4285f4'; ctx.lineWidth = 8;  drawRoutePath();
+  }
+  ctx.restore();
+
+  // 3) Thanh chi dan xanh la kieu Google Maps (56px)
+  const nav = getNextStepInfo();
+  ctx.fillStyle = '#0b6e4f';
+  ctx.fillRect(0, 0, 240, 56);
+
+  // Mui ten re
+  ctx.strokeStyle = '#ffffff';
+  ctx.fillStyle = '#ffffff';
+  ctx.lineWidth = 5;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  if (nav.arrow === 'right') {
+    ctx.moveTo(22, 44); ctx.lineTo(22, 22); ctx.lineTo(42, 22); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(48, 22); ctx.lineTo(36, 12); ctx.lineTo(36, 32); ctx.fill();
+  } else if (nav.arrow === 'left') {
+    ctx.moveTo(42, 44); ctx.lineTo(42, 22); ctx.lineTo(22, 22); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(16, 22); ctx.lineTo(28, 12); ctx.lineTo(28, 32); ctx.fill();
+  } else {
+    ctx.moveTo(32, 44); ctx.lineTo(32, 16); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(32, 8); ctx.lineTo(22, 20); ctx.lineTo(42, 20); ctx.fill();
+  }
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 21px sans-serif';
+  const distStr = nav.dist >= 1000 ? `${(nav.dist / 1000).toFixed(1)} km` : `${nav.dist} m`;
+  ctx.fillText(distStr, 60, 26);
+  ctx.fillStyle = '#d7f5e6';
+  ctx.font = '14px sans-serif';
+  ctx.fillText(nav.text.slice(0, 22), 60, 46);
+
+  // 4) Bieu tuong xe (vong tron trang + mui ten xanh)
+  ctx.fillStyle = '#ffffff';
+  ctx.strokeStyle = '#4285f4';
+  ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.arc(bikeX, bikeY, 13, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#1a73e8';
+  ctx.beginPath();
+  ctx.moveTo(bikeX, bikeY - 8);
+  ctx.lineTo(bikeX - 6, bikeY + 6);
+  ctx.lineTo(bikeX, bikeY + 3);
+  ctx.lineTo(bikeX + 6, bikeY + 6);
+  ctx.closePath();
+  ctx.fill();
+
+  // 5) Hop toc do goc duoi trai
+  ctx.fillStyle = '#ffffff';
+  ctx.strokeStyle = '#999';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.roundRect(8, 276, 62, 36, 8); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#111';
+  ctx.font = 'bold 20px sans-serif';
+  ctx.fillText(String(Math.round(curSpeed)), 15, 301);
+  ctx.fillStyle = '#555';
+  ctx.font = '11px sans-serif';
+  ctx.fillText('km/h', 42, 301);
+
+  document.getElementById('stSpeed').textContent = `${Math.round(curSpeed)} km/h`;
+  document.getElementById('stHead').textContent = `${Math.round(curHeading)}°`;
+}
+
+// ---------- Gui khung hinh JPEG qua BLE ----------
+async function sendFrameBLE() {
+  if (!rxChar || sendingFrame) return;
+  sendingFrame = true;
+  try {
+    const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.65));
+    const buf = new Uint8Array(await blob.arrayBuffer());
+    document.getElementById('stSize').textContent = `${(buf.length / 1024).toFixed(1)} KB`;
+    if (buf.length > 35000) return;
+
+    // 1) Goi START [0x10, len LE]
+    const hdr = new Uint8Array(5);
+    hdr[0] = 0x10;
+    hdr[1] = buf.length & 0xFF;
+    hdr[2] = (buf.length >> 8) & 0xFF;
+    hdr[3] = (buf.length >> 16) & 0xFF;
+    hdr[4] = (buf.length >> 24) & 0xFF;
+    await rxChar.writeValueWithoutResponse(hdr);
+
+    // 2) Goi cac manh DATA [0x11, payload...]
+    const ackPromise = new Promise(resolve => {
+      ackResolve = resolve;
+      setTimeout(() => resolve(false), 1800);
+    });
+
+    for (let off = 0; off < buf.length; off += BLE_CHUNK) {
+      const slice = buf.subarray(off, Math.min(off + BLE_CHUNK, buf.length));
+      const pkt = new Uint8Array(1 + slice.length);
+      pkt[0] = 0x11;
+      pkt.set(slice, 1);
+      await rxChar.writeValueWithoutResponse(pkt);
+      await new Promise(r => setTimeout(r, 8)); // Nhip nhe tranh tran hang doi BLE
+    }
+
+    await ackPromise;
+    ackResolve = null;
+
+    framesSent++;
+    const now = performance.now();
+    if (now - fpsWindowStart >= 2000) {
+      document.getElementById('stFps').textContent =
+        `${(framesSent * 1000 / (now - fpsWindowStart)).toFixed(1)} FPS`;
+      framesSent = 0;
+      fpsWindowStart = now;
+    }
+  } catch (e) {
+    console.warn('Loi gui BLE:', e);
+  } finally {
+    sendingFrame = false;
+  }
+}
+
+// Vong lap render & gui (~1.2 FPS qua BLE)
+setInterval(() => {
+  renderMapCanvas();
+  if (rxChar && performance.now() - lastFrameTime > 600) {
+    lastFrameTime = performance.now();
+    sendFrameBLE();
+  }
+}, 250);
+
+// ---------- Ket noi BLE ----------
+document.getElementById('btnBle').onclick = async () => {
+  try {
+    if (!navigator.bluetooth) {
+      alert('Trình duyệt không hỗ trợ Web Bluetooth. Hãy mở bằng Chrome trên Android (qua HTTPS).');
+      return;
+    }
+    bleDevice = await navigator.bluetooth.requestDevice({
+      filters: [{ namePrefix: 'MotoNav' }],
+      optionalServices: [SERVICE_UUID]
+    });
+    bleDevice.addEventListener('gattserverdisconnected', () => {
+      rxChar = null; txChar = null;
+      bleBadge.textContent = 'BLE: Đã ngắt';
+      bleBadge.className = 'badge';
+    });
+    const server = await bleDevice.gatt.connect();
+    const service = await server.getPrimaryService(SERVICE_UUID);
+    rxChar = await service.getCharacteristic(RX_CHAR_UUID);
+    txChar = await service.getCharacteristic(TX_CHAR_UUID);
+    await txChar.startNotifications();
+    txChar.addEventListener('characteristicvaluechanged', () => {
+      if (ackResolve) ackResolve(true);
+    });
+    bleBadge.textContent = 'BLE: Đã kết nối';
+    bleBadge.className = 'badge ok';
+    if ('wakeLock' in navigator) {
+      try { wakeLock = await navigator.wakeLock.request('screen'); } catch {}
+    }
+  } catch (e) {
+    alert('Không kết nối được BLE: ' + e.message);
+  }
+};
+
+// ---------- Tim dia chi & Tim duong OSRM ----------
+document.getElementById('btnSearch').onclick = async () => {
+  const q = document.getElementById('searchInput').value.trim();
+  if (!q) return;
+  const resDiv = document.getElementById('results');
+  resDiv.innerHTML = '<div class="res-item">Đang tìm...</div>';
+  try {
+    const r = await fetch(`https://nominatim.openstreetmap.org/search?format=json&countrycodes=vn&limit=5&q=${encodeURIComponent(q)}`);
+    const list = await r.json();
+    resDiv.innerHTML = '';
+    if (!list.length) {
+      resDiv.innerHTML = '<div class="res-item">Không tìm thấy địa điểm</div>';
+      return;
+    }
+    for (const item of list) {
+      const el = document.createElement('div');
+      el.className = 'res-item';
+      el.textContent = item.display_name;
+      el.onclick = () => {
+        resDiv.innerHTML = '';
+        routeTo(parseFloat(item.lat), parseFloat(item.lon), item.display_name.split(',')[0]);
+      };
+      resDiv.appendChild(el);
+    }
+  } catch (e) {
+    resDiv.innerHTML = `<div class="res-item">Lỗi tìm kiếm: ${e.message}</div>`;
+  }
+};
+
+async function routeTo(destLat, destLon, label) {
+  document.getElementById('stRoute').textContent = `Đang tính đường tới ${label}...`;
+  try {
+    const url = `https://router.project-osrm.org/route/v1/driving/${curLon},${curLat};${destLon},${destLat}?overview=full&geometries=geojson&steps=true`;
+    const r = await fetch(url);
+    const data = await r.json();
+    if (!data.routes || !data.routes.length) throw new Error('Không tìm được tuyến');
+    const rt = data.routes[0];
+    routeCoords = rt.geometry.coordinates;
+    routeSteps = (rt.legs[0]?.steps || []).map(s => ({
+      lat: s.maneuver.location[1],
+      lon: s.maneuver.location[0],
+      type: s.maneuver.type,
+      modifier: s.maneuver.modifier || '',
+      name: s.name || label
+    }));
+    const km = (rt.distance / 1000).toFixed(1);
+    document.getElementById('stRoute').textContent = `→ ${label} (${km} km)`;
+  } catch (e) {
+    document.getElementById('stRoute').textContent = 'Lỗi tìm đường: ' + e.message;
+  }
+}
+
+// ---------- GPS that & Mo phong ----------
+document.getElementById('btnGps').onclick = () => {
+  if (simTimer) { clearInterval(simTimer); simTimer = null; }
+  if (!navigator.geolocation) return alert('Máy không hỗ trợ GPS');
+  document.getElementById('stMode').textContent = 'GPS thật';
+  if (gpsWatchId !== null) navigator.geolocation.clearWatch(gpsWatchId);
+  gpsWatchId = navigator.geolocation.watchPosition(pos => {
+    curLat = pos.coords.latitude;
+    curLon = pos.coords.longitude;
+    const spd = (pos.coords.speed || 0) * 3.6;
+    curSpeed = spd;
+    if (pos.coords.heading !== null && !isNaN(pos.coords.heading) && spd > 3) {
+      curHeading = pos.coords.heading;
+    }
+  }, err => alert('Lỗi GPS: ' + err.message), { enableHighAccuracy: true, maximumAge: 500 });
+};
+
+document.getElementById('btnSim').onclick = async () => {
+  if (gpsWatchId !== null) { navigator.geolocation.clearWatch(gpsWatchId); gpsWatchId = null; }
+  if (simTimer) { clearInterval(simTimer); simTimer = null; document.getElementById('stMode').textContent = 'Đã dừng'; return; }
+  if (routeCoords.length < 2) {
+    await routeTo(10.77175, 106.70540, 'Phố đi bộ Nguyễn Huệ');
+  }
+  simIndex = 0;
+  document.getElementById('stMode').textContent = 'Mô phỏng';
+  simTimer = setInterval(() => {
+    if (routeCoords.length < 2) return;
+    const p0 = routeCoords[simIndex % routeCoords.length];
+    const p1 = routeCoords[(simIndex + 1) % routeCoords.length];
+    curLon = p0[0]; curLat = p0[1];
+    curHeading = bearingDeg(p0[1], p0[0], p1[1], p1[0]);
+    curSpeed = 35;
+    simIndex = (simIndex + 1) % (routeCoords.length - 1);
+  }, 500);
+};
+
+// ---------- Man hinh den tiet kiem pin (OLED) ----------
+const overlay = document.getElementById('oledOverlay');
+let lastTap = 0;
+document.getElementById('btnBlack').onclick = () => { overlay.style.display = 'flex'; };
+overlay.onclick = () => {
+  const now = Date.now();
+  if (now - lastTap < 350) overlay.style.display = 'none';
+  lastTap = now;
+};
+</script>
+</body>
+</html>
