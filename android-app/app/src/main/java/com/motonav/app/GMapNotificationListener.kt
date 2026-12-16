@@ -67,24 +67,30 @@ class GMapNotificationListener : NotificationListenerService() {
         val combined = "$title $text"
         val distMatch = DIST_REGEX.find(combined)
         val distMeters = parseDistanceMeters(distMatch)
-        val distLabel = distMatch?.value ?: title.take(12)
 
-        // Tach ten duong / chi dan gon gang
-        val street = when {
-            text.isNotEmpty() && text != distLabel -> text
-            title.isNotEmpty() && title != distLabel -> title.replace(distLabel, "").trim(' ', '·', '-', '–')
-            else -> "Google Maps"
-        }.ifEmpty { "Đi thẳng" }
+        // Hien thi gon gang: neu co khoang cach ("40 m") thi dong 1 = "40 m", dong 2 = ten duong;
+        // neu khong co khoang cach ("Huong ve So 3") thi dong 1 = tieu de, dong 2 = phu de/text.
+        val topLine: String
+        val bottomLine: String
+        if (distMatch != null) {
+            topLine = distMatch.value
+            val cleanText = text.replace(distMatch.value, "").trim(' ', '·', '-', '–')
+            val cleanTitle = title.replace(distMatch.value, "").trim(' ', '·', '-', '–')
+            bottomLine = cleanText.ifEmpty { cleanTitle }.ifEmpty { "Đi thẳng" }
+        } else {
+            topLine = title.ifEmpty { "Đi thẳng" }.take(20)
+            bottomLine = text.ifEmpty { "" }
+        }
 
         val arrow = guessArrowFromText(combined)
         val eta = subText.takeIf { it.isNotBlank() }
 
         activeManeuver = NextManeuver(
             distanceMeters = distMeters,
-            streetName = street,
+            streetName = bottomLine,
             arrow = arrow,
             customIcon = iconBitmap,
-            distanceTextOverride = distLabel.ifEmpty { null },
+            distanceTextOverride = topLine,
             etaText = eta,
             fromGoogleMaps = true
         )

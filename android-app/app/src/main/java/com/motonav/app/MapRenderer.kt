@@ -24,11 +24,24 @@ class MapRenderer(context: Context) {
         const val ZOOM = 16 // Rong gap doi zoom 17 (~300m phia truoc), phu hop chay xe may
     }
 
-    private val tileDir = File(context.cacheDir, "map_tiles_v2").apply { mkdirs() }
+    private val tileDir = File(context.cacheDir, "map_tiles_v3").apply { mkdirs() }
     private val memCache = object : LruCache<String, Bitmap>(64) {}
 
     private val frameBitmap = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
     private val canvas = Canvas(frameBitmap)
+
+    // Bo loc chuyen tile Google Maps sang che do Dem (xanh than giong Google Maps Dark Mode)
+    private val paintDarkTile = Paint().apply {
+        val cm = ColorMatrix(
+            floatArrayOf(
+                -0.86f, 0f, 0f, 0f, 228f,
+                0f, -0.84f, 0f, 0f, 234f,
+                0f, 0f, -0.78f, 0f, 242f,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+        colorFilter = ColorMatrixColorFilter(cm)
+    }
 
     private val paintBgDark = Paint().apply { color = Color.rgb(22, 30, 42) }
     private val paintBgLight = Paint().apply { color = Color.rgb(232, 236, 240) }
@@ -140,12 +153,11 @@ class MapRenderer(context: Context) {
         return Pair(x, y)
     }
 
-    private fun getTileBitmap(z: Int, tx: Int, ty: Int, darkMode: Boolean): Bitmap? {
+    private fun getTileBitmap(z: Int, tx: Int, ty: Int): Bitmap? {
         val maxIdx = (1 shl z)
         if (ty < 0 || ty >= maxIdx) return null
         val wrappedTx = ((tx % maxIdx) + maxIdx) % maxIdx
-        val style = if (darkMode) "dark" else "light"
-        val key = "${style}_${z}_${wrappedTx}_${ty}"
+        val key = "gm_${z}_${wrappedTx}_${ty}"
         memCache.get(key)?.let { return it }
 
         val file = File(tileDir, "$key.png")
@@ -159,18 +171,13 @@ class MapRenderer(context: Context) {
             }
         }
 
-        val sub = charArrayOf('a', 'b', 'c', 'd')[(wrappedTx + ty) and 3]
-        val urls = if (darkMode) {
-            listOf(
-                "https://$sub.basemaps.cartocdn.com/dark_all/$z/$wrappedTx/$ty.png",
-                "https://$sub.basemaps.cartocdn.com/rastertiles/voyager/$z/$wrappedTx/$ty.png"
-            )
-        } else {
-            listOf(
-                "https://$sub.basemaps.cartocdn.com/rastertiles/voyager/$z/$wrappedTx/$ty.png",
-                "https://tile.openstreetmap.org/$z/$wrappedTx/$ty.png"
-            )
-        }
+        val serverIdx = (wrappedTx + ty) and 3
+        val urls = listOf(
+            // Tile Google Maps tieng Viet chinh chu (lyrs=m: ban do duong bo, hl=vi: tieng Viet)
+            "https://mt$serverIdx.google.com/vt/lyrs=m&x=$wrappedTx&y=$ty&z=$z&hl=vi",
+            // Du phong ESRI World Street Map (khong can API key)
+            "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$z/$ty/$wrappedTx"
+        )
 
         for (url in urls) {
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -253,12 +260,13 @@ class MapRenderer(context: Context) {
 
         val cxTile = floor(cx / TILE_SIZE).toInt()
         val cyTile = floor(cy / TILE_SIZE).toInt()
+        val tilePaint = if (darkMode) paintDarkTile else null
         for (dx in -1..1) {
             for (dy in -1..1) {
                 val tx = cxTile + dx
                 val ty = cyTile + dy
-                val bmp = getTileBitmap(overviewZoom, tx, ty, darkMode) ?: continue
-                canvas.drawBitmap(bmp, (tx * TILE_SIZE - cx).toFloat(), (ty * TILE_SIZE - cy).toFloat(), null)
+                val bmp = getTileBitmap(overviewZoom, tx, ty) ?: continue
+                canvas.drawBitmap(bmp, (tx * TILE_SIZE - cx).toFloat(), (ty * TILE_SIZE - cy).toFloat(), tilePaint)
             }
         }
 
@@ -342,14 +350,15 @@ class MapRenderer(context: Context) {
 
         val cxTile = floor(cx / TILE_SIZE).toInt()
         val cyTile = floor(cy / TILE_SIZE).toInt()
+        val tilePaint = if (darkMode) paintDarkTile else null
         for (dx in -2..2) {
             for (dy in -2..1) {
                 val tx = cxTile + dx
                 val ty = cyTile + dy
-                val bmp = getTileBitmap(ZOOM, tx, ty, darkMode) ?: continue
+                val bmp = getTileBitmap(ZOOM, tx, ty) ?: continue
                 val px = (tx * TILE_SIZE - cx).toFloat()
                 val py = (ty * TILE_SIZE - cy).toFloat()
-                canvas.drawBitmap(bmp, px, py, null)
+                canvas.drawBitmap(bmp, px, py, tilePaint)
             }
         }
 
