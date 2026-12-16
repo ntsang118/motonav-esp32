@@ -245,26 +245,6 @@ class MapRenderer(context: Context) {
         var centerLat = pos.lat
         var centerLon = pos.lon
 
-        // Ve cac nhanh tuyen thay the bang net xam nhat (giong Google Maps)
-        for (alt in altRoutes) {
-            if (alt === route || alt.coords.size < 2) continue
-            val altPath = Path()
-            val step = max(1, alt.coords.size / 180)
-            var idx = 0
-            while (idx < alt.coords.size) {
-                val pt = alt.coords[idx]
-                val (gx, gy) = latLonToGlobalPx(pt.lat, pt.lon, overviewZoom)
-                val rx = (gx - cx).toFloat()
-                val ry = (gy - cy).toFloat()
-                if (idx == 0) altPath.moveTo(rx, ry) else altPath.lineTo(rx, ry)
-                idx += step
-            }
-            val lastAlt = alt.coords.last()
-            val (lx, ly) = latLonToGlobalPx(lastAlt.lat, lastAlt.lon, overviewZoom)
-            altPath.lineTo((lx - cx).toFloat(), (ly - cy).toFloat())
-            canvas.drawPath(altPath, paintAltRoute)
-        }
-
         if (route != null && route.coords.size >= 2) {
             var minLat = pos.lat
             var maxLat = pos.lat
@@ -419,26 +399,6 @@ class MapRenderer(context: Context) {
         }
 
         // 2) Tuyen duong xanh duong
-        // Ve cac nhanh tuyen thay the bang net xam nhat (giong Google Maps)
-        for (alt in altRoutes) {
-            if (alt === route || alt.coords.size < 2) continue
-            val altPath = Path()
-            val step = max(1, alt.coords.size / 180)
-            var idx = 0
-            while (idx < alt.coords.size) {
-                val pt = alt.coords[idx]
-                val (gx, gy) = latLonToGlobalPx(pt.lat, pt.lon, overviewZoom)
-                val rx = (gx - cx).toFloat()
-                val ry = (gy - cy).toFloat()
-                if (idx == 0) altPath.moveTo(rx, ry) else altPath.lineTo(rx, ry)
-                idx += step
-            }
-            val lastAlt = alt.coords.last()
-            val (lx, ly) = latLonToGlobalPx(lastAlt.lat, lastAlt.lon, overviewZoom)
-            altPath.lineTo((lx - cx).toFloat(), (ly - cy).toFloat())
-            canvas.drawPath(altPath, paintAltRoute)
-        }
-
         if (route != null && route.coords.size >= 2) {
             val path = Path()
             var started = false

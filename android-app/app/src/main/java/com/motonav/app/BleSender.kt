@@ -8,6 +8,8 @@ import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelUuid
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -36,11 +38,20 @@ class BleSender(
     @Volatile private var chunkPayloadSize = 180
     @Volatile private var isConnected = false
     @Volatile private var scanning = false
+    @Volatile private var autoReconnect = false
     @Volatile private var ackLatch: CountDownLatch? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val reconnectRunnable = Runnable {
+        if (autoReconnect && !isConnected && !scanning) {
+            startScanAndConnect()
+        }
+    }
 
     fun isReady(): Boolean = isConnected && rxChar != null
 
     fun startScanAndConnect() {
+        autoReconnect = true
+        mainHandler.removeCallbacks(reconnectRunnable)
         val bt = adapter
         if (bt == null || !bt.isEnabled) {
             onStatusChange(false, "Hãy bật Bluetooth")
@@ -96,7 +107,13 @@ class BleSender(
                 isConnected = false
                 rxChar = null
                 ackLatch?.countDown()
-                onStatusChange(false, "BLE đã ngắt kết nối")
+                if (autoReconnect) {
+                    onStatusChange(false, "Mất BLE, đang tự nối lại...")
+                    mainHandler.removeCallbacks(reconnectRunnable)
+                    mainHandler.postDelayed(reconnectRunnable, 3500L)
+                } else {
+                    onStatusChange(false, "BLE đã ngắt kết nối")
+                }
             }
         }
 
@@ -175,7 +192,7 @@ class BleSender(
      * Gui 1 khung hinh JPEG sang ESP32 (blocking tren background thread).
      */
     fun sendJpeg(jpg: ByteArray): Boolean {
-        if (!isReady() || jpg.isEmpty() || jpg.size > 32 * 1024) return false
+        if (!isReady() || jpg.isEmpty() || jpg.size > 46 * 1024) return false
 
         // 1) Goi START [0x10, len LE]
         val hdr = byteArrayOf(
@@ -215,6 +232,8 @@ class BleSender(
     }
 
     fun close() {
+        autoReconnect = false
+        mainHandler.removeCallbacks(reconnectRunnable)
         stopScan()
         isConnected = false
         rxChar = null
