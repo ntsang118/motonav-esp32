@@ -6,15 +6,19 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.View
 import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var tvConnBadge: TextView
+    private lateinit var btnGMapSync: Button
+    private lateinit var btnCompass: Button
     private lateinit var etWifiIp: EditText
     private lateinit var etDestination: EditText
     private lateinit var ivPreview: ImageView
@@ -25,12 +29,23 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         tvConnBadge = findViewById(R.id.tvConnBadge)
+        btnGMapSync = findViewById(R.id.btnGMapSync)
+        btnCompass = findViewById(R.id.btnCompass)
         etWifiIp = findViewById(R.id.etWifiIp)
         etDestination = findViewById(R.id.etDestination)
         ivPreview = findViewById(R.id.ivPreview)
         tvStats = findViewById(R.id.tvStats)
 
         requestAllPermissions()
+
+        btnGMapSync.setOnClickListener {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            Toast.makeText(this, "Hãy bật quyền cho MotoNav Google Maps Sync", Toast.LENGTH_LONG).show()
+        }
+
+        btnCompass.setOnClickListener {
+            sendServiceAction(NavService.ACTION_TOGGLE_COMPASS)
+        }
 
         findViewById<Button>(R.id.btnConnectBle).setOnClickListener {
             etWifiIp.visibility = View.GONE
@@ -100,7 +115,19 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, "Đã nhận điểm đến từ Google Maps!", Toast.LENGTH_SHORT).show()
     }
 
+    override fun onResume() {
+        super.onResume()
+        refreshUi()
+    }
+
     private fun refreshUi() {
+        val hasNotifAccess = NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName)
+        btnGMapSync.text = if (hasNotifAccess) "GMap Sync: ĐÃ BẬT" else "Bật đồng bộ GMap"
+        btnGMapSync.setBackgroundColor(Color.parseColor(if (hasNotifAccess) "#0B6E4F" else "#B45309"))
+
+        btnCompass.text = if (NavService.compassEnabled) "La bàn: BẬT" else "La bàn: TẮT"
+        btnCompass.setBackgroundColor(Color.parseColor(if (NavService.compassEnabled) "#1E3A5F" else "#334155"))
+
         tvConnBadge.text = NavService.latestConnText
         tvConnBadge.setBackgroundColor(if (NavService.latestConnOk) Color.parseColor("#0D4A35") else Color.parseColor("#2B3644"))
         tvConnBadge.setTextColor(if (NavService.latestConnOk) Color.parseColor("#6EF3C5") else Color.parseColor("#9FB0C4"))

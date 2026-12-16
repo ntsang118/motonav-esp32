@@ -145,7 +145,7 @@ class MapRenderer(context: Context) {
         val (cx, cy) = latLonToGlobalPx(pos.lat, pos.lon)
 
         // Auto-Zoom: phong to 1.35x khi gan nga re (< 80m)
-        val zoomScale = if (route != null && maneuver.distanceMeters in 1..80) 1.35f else 1.0f
+        val zoomScale = if (maneuver.distanceMeters in 1..80) 1.35f else 1.0f
 
         canvas.drawRect(0f, 0f, WIDTH.toFloat(), HEIGHT.toFloat(), paintBg)
 
@@ -193,15 +193,28 @@ class MapRenderer(context: Context) {
 
         // 3) Thanh chi dan xanh la phia tren
         canvas.drawRect(0f, 0f, WIDTH.toFloat(), BAR_H.toFloat(), paintBar)
-        drawTurnArrow(maneuver.arrow)
+        if (maneuver.customIcon != null) {
+            // Ve dung icon mui ten that tu Google Maps (vong xuyen, nga ba, re trai/phai...)
+            canvas.drawBitmap(maneuver.customIcon, 10f, 7f, null)
+        } else {
+            drawTurnArrow(maneuver.arrow)
+        }
 
-        val distStr = if (maneuver.distanceMeters >= 1000) {
+        val distStr = maneuver.distanceTextOverride ?: if (maneuver.distanceMeters >= 1000) {
             String.format("%.1f km", maneuver.distanceMeters / 1000.0)
         } else {
             "${maneuver.distanceMeters} m"
         }
-        canvas.drawText(distStr, 60f, 26f, paintDistText)
+        canvas.drawText(distStr, 60f, 25f, paintDistText)
         canvas.drawText(maneuver.streetName.take(22), 60f, 46f, paintStreetText)
+
+        // Hien thi ETA goc duoi phai neu co tu Google Maps
+        if (!maneuver.etaText.isNullOrBlank()) {
+            val etaRect = RectF(108f, 282f, 234f, 312f)
+            canvas.drawRoundRect(etaRect, 8f, 8f, paintSpeedBg)
+            canvas.drawRoundRect(etaRect, 8f, 8f, paintSpeedStroke)
+            canvas.drawText(maneuver.etaText.take(18), 115f, 302f, paintSpeedUnit)
+        }
 
         // 4) Bieu tuong xe
         canvas.drawCircle(bikeX, bikeY, 13f, paintWhite)

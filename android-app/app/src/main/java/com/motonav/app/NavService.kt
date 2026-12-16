@@ -5,6 +5,10 @@ import android.app.*
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -15,9 +19,11 @@ import kotlin.math.abs
 
 /**
  * Foreground Service chay nen 100% ngay ca khi tat nut nguon man hinh dien thoai.
- * Tu lay GPS, Auto Re-route khi di lac, ve ban do 240x320 va gui sang ESP32 qua BLE/WiFi.
+ * - Dong bo truc tiep mui ten/khoang cach/ten duong/ETA tu Google Maps (khong can Share lai khi doi duong).
+ * - Xoay ban do theo dien thoai bang cam bien la ban (TYPE_ROTATION_VECTOR) giong che do "Ve giua" Google Maps.
+ * - Tu chuyen sang huong GPS khi chay xe (>= 6 km/h) de bo tui quan van dung huong.
  */
-class NavService : Service() {
+class NavService : Service(), SensorEventListener {
 
     companion object {
         const val CHANNEL_ID = "motonav_channel"
@@ -28,16 +34,17 @@ class NavService : Service() {
         const val ACTION_SET_DEST = "SET_DEST"
         const val ACTION_START_GPS = "START_GPS"
         const val ACTION_START_SIM = "START_SIM"
+        const val ACTION_TOGGLE_COMPASS = "TOGGLE_COMPASS"
         const val ACTION_STOP = "STOP"
 
         const val EXTRA_WIFI_IP = "wifi_ip"
         const val EXTRA_DEST_TEXT = "dest_text"
 
-        // Live state cho MainActivity hien thi preview
         @Volatile var latestPreview: Bitmap? = null
         @Volatile var latestStats: String = "Trạng thái: Chờ"
         @Volatile var latestConnText: String = "Chưa kết nối"
         @Volatile var latestConnOk: Boolean = false
+        @Volatile var compassEnabled: Boolean = true
         var onUiUpdate: (() -> Unit)? = null
     }
 
@@ -51,20 +58,25 @@ class NavService : Service() {
     @Volatile private var wifiIp = "192.168.4.1"
 
     @Volatile private var curPos = LatLon(10.77250, 106.69805)
-    @Volatile private var curHeading = 45f
+    @Volatile private var curHeading = 0f
     @Volatile private var curSpeedKmh = 0
     @Volatile private var destPos: LatLon? = null
     @Volatile private var activeRoute: RouteData? = null
     @Volatile private var mode = "Chờ"
+    @Volatile private var isSimulating = false
 
     private var lastSentPos: LatLon? = null
     private var lastSentHeading = -999f
     private var lastSentTime = 0L
     private var lastRerouteTime = 0L
+    private var forceDirty = true
 
     private var renderJob: Job? = null
     private var simJob: Job? = null
     private var locationManager: LocationManager? = null
+    private var sensorManager: SensorManager? = null
+    private val rotMatrix = FloatArray(9)
+    private val orientAngles = FloatArray(3)
 
     override fun onCreate() {
         super.onCreate()
@@ -78,6 +90,12 @@ class NavService : Service() {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MotoNav::NavWakeLock")
         locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
+
+        // Khi Google Maps thay doi mui ten / khoang cach / doi cung duong -> ve & gui ngay lap tuc
+        GMapNotificationListener.onGMapChanged = {
+            forceNextFrame()
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -105,6 +123,11 @@ class NavService : Service() {
                 }
                 ensureRenderLoop()
             }
+            ACTION_TOGGLE_COMPASS -> {
+                compassEnabled = !compassEnabled
+                if (compassEnabled && !isSimulating) startCompass() else stopCompass()
+                onUiUpdate?.invoke()
+            }
             ACTION_SET_DEST -> {
                 val destText = intent.getStringExtra(EXTRA_DEST_TEXT).orEmpty()
                 scope.launch {
@@ -131,15 +154,18 @@ class NavService : Service() {
             ACTION_START_GPS -> {
                 stopSim()
                 startGps()
+                if (compassEnabled) startCompass()
                 ensureRenderLoop()
             }
             ACTION_START_SIM -> {
                 stopGps()
+                stopCompass()
                 startSim()
                 ensureRenderLoop()
             }
             ACTION_STOP -> {
                 stopGps()
+                stopCompass()
                 stopSim()
                 renderJob?.cancel()
                 bleSender.close()
@@ -156,9 +182,47 @@ class NavService : Service() {
         return START_STICKY
     }
 
+    private fun startCompass() {
+        val sm = sensorManager ?: return
+        val sensor = sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) ?: return
+        sm.unregisterListener(this)
+        sm.registerListener(this, sensor, SensorManager.SENSOR_DELAY_UI)
+    }
+
+    private fun stopCompass() {
+        try { sensorManager?.unregisterListener(this) } catch (_: Exception) {}
+    }
+
+    override fun onSensorChanged(event: SensorEvent) {
+        if (event.sensor.type != Sensor.TYPE_ROTATION_VECTOR) return
+        if (!compassEnabled || isSimulating) return
+        // Khi dang chay nhanh (>= 6 km/h), uu tien huong di chuyen cua GPS (de bo tui khong bi sai huong)
+        if (curSpeedKmh >= 6) return
+
+        SensorManager.getRotationMatrixFromVector(rotMatrix, event.values)
+        SensorManager.getOrientation(rotMatrix, orientAngles)
+        val azimuthDeg = ((Math.toDegrees(orientAngles[0].toDouble()) + 360.0) % 360.0).toFloat()
+
+        // Loc muot goc xoay vong tron (0..360) tranh bi giat
+        curHeading = smoothAngle(curHeading, azimuthDeg, 0.25f)
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+
+    private fun smoothAngle(current: Float, target: Float, alpha: Float): Float {
+        var diff = (target - current + 540f) % 360f - 180f
+        if (abs(diff) < 1.5f) return current
+        return (current + diff * alpha + 360f) % 360f
+    }
+
+    private fun angleDiff(a: Float, b: Float): Float {
+        return abs((a - b + 540f) % 360f - 180f)
+    }
+
     @SuppressLint("MissingPermission")
     private fun startGps() {
-        mode = "GPS thật (chạy nền)"
+        isSimulating = false
+        mode = "GPS + Đồng bộ Google Maps"
         if (wakeLock?.isHeld == false) wakeLock?.acquire(6 * 60 * 60 * 1000L)
         val lm = locationManager ?: return
         try {
@@ -170,7 +234,7 @@ class NavService : Service() {
         } catch (e: Exception) {
             updateStats("Thiếu quyền GPS: ${e.message}")
         }
-        updateNotification("Đang dẫn đường GPS (có thể tắt màn hình)")
+        updateNotification("Đang chạy GPS + Đồng bộ Google Maps")
     }
 
     private fun stopGps() {
@@ -183,23 +247,27 @@ class NavService : Service() {
         curPos = LatLon(loc.latitude, loc.longitude)
         val kmh = (loc.speed * 3.6f).toInt()
         curSpeedKmh = kmh
-        if (loc.hasBearing() && kmh >= 3) {
+        // Khi chay >= 6 km/h (hoac tat la ban va >= 3 km/h), lay huong tu GPS
+        val speedThreshold = if (compassEnabled) 6 else 3
+        if (loc.hasBearing() && kmh >= speedThreshold) {
             curHeading = loc.bearing
         }
 
-        // Auto Re-route neu lech khoi tuyen > 40m
-        val rt = activeRoute
-        val dst = destPos
-        val now = System.currentTimeMillis()
-        if (rt != null && dst != null && now - lastRerouteTime > 12_000L) {
-            val offDist = Router.distanceToRouteMeters(curPos, rt)
-            if (offDist > 40.0) {
-                lastRerouteTime = now
-                scope.launch {
-                    updateStats("Lệch tuyến (${offDist.toInt()}m), đang tính lại đường...")
-                    Router.fetchRoute(curPos, dst)?.let { newRt ->
-                        activeRoute = newRt
-                        forceNextFrame()
+        // Neu Google Maps KHONG dan duong, moi dung Auto Re-route cua OSRM
+        if (GMapNotificationListener.activeManeuver == null) {
+            val rt = activeRoute
+            val dst = destPos
+            val now = System.currentTimeMillis()
+            if (rt != null && dst != null && now - lastRerouteTime > 12_000L) {
+                val offDist = Router.distanceToRouteMeters(curPos, rt)
+                if (offDist > 40.0) {
+                    lastRerouteTime = now
+                    scope.launch {
+                        updateStats("Lệch tuyến (${offDist.toInt()}m), đang tính lại đường...")
+                        Router.fetchRoute(curPos, dst)?.let { newRt ->
+                            activeRoute = newRt
+                            forceNextFrame()
+                        }
                     }
                 }
             }
@@ -207,6 +275,7 @@ class NavService : Service() {
     }
 
     private fun startSim() {
+        isSimulating = true
         mode = "Mô phỏng"
         if (wakeLock?.isHeld == false) wakeLock?.acquire(60 * 60 * 1000L)
         simJob?.cancel()
@@ -233,25 +302,26 @@ class NavService : Service() {
     }
 
     private fun stopSim() {
+        isSimulating = false
         simJob?.cancel()
         simJob = null
     }
 
     private fun forceNextFrame() {
-        lastSentPos = null
-        lastSentTime = 0L
+        forceDirty = true
     }
 
     private fun shouldSendNow(): Boolean {
         val now = System.currentTimeMillis()
-        val minInterval = if (useWifi) 200L else 650L
+        val minInterval = if (useWifi) 180L else 550L
         if (now - lastSentTime < minInterval) return false
+        if (forceDirty) return true
 
-        // Tiet kiem pin: chi gui khi xe di chuyen > 2m, xoay > 5 do, hoac nhip 2.5s
         val prev = lastSentPos ?: return true
         val moved = Router.haversineM(prev.lat, prev.lon, curPos.lat, curPos.lon)
-        val turned = abs(curHeading - lastSentHeading)
-        return moved > 2.0 || turned > 5f || (now - lastSentTime > 2500L)
+        val turned = angleDiff(curHeading, lastSentHeading)
+        // Xoay dien thoai > 4 do la gui khung moi ngay (muot nhu Google Maps "Ve giua")
+        return moved > 2.0 || turned > 4f || (now - lastSentTime > 2500L)
     }
 
     private fun ensureRenderLoop() {
@@ -259,10 +329,15 @@ class NavService : Service() {
         renderJob = scope.launch {
             while (isActive) {
                 if (shouldSendNow()) {
+                    forceDirty = false
                     val pos = curPos
-                    val rt = activeRoute
-                    val maneuver = Router.nextManeuver(pos, rt)
-                    val (preview, jpg) = renderer.render(pos, curHeading, curSpeedKmh, rt, maneuver)
+                    val gmap = GMapNotificationListener.activeManeuver
+                    // Khi Google Maps dang dan duong: lay chi dan truc tiep tu Google Maps
+                    // va an tuyen OSRM de khong bi ve lech cung duong.
+                    val rtForDraw = if (gmap != null) null else activeRoute
+                    val maneuver = gmap ?: Router.nextManeuver(pos, activeRoute)
+
+                    val (preview, jpg) = renderer.render(pos, curHeading, curSpeedKmh, rtForDraw, maneuver)
                     latestPreview = preview
 
                     val sent = if (useWifi) {
@@ -276,19 +351,21 @@ class NavService : Service() {
                     lastSentHeading = curHeading
                     lastSentTime = System.currentTimeMillis()
 
-                    val routeStr = rt?.let {
-                        "${it.destinationLabel} (${String.format("%.1f", it.distanceMeters / 1000.0)} km)"
-                    } ?: "Chưa chọn"
+                    val sourceStr = if (gmap != null) "Google Maps (Tự đồng bộ)" else (
+                            activeRoute?.let { "${it.destinationLabel} (${String.format("%.1f", it.distanceMeters / 1000.0)} km)" }
+                                ?: "Chỉ hiện bản đồ quanh xe"
+                            )
                     val sendStr = if (sent) "Đã gửi" else "Chờ ESP32"
+                    val compassStr = if (compassEnabled) "BẬT" else "TẮT"
                     updateStats(
                         "Chế độ: $mode\n" +
-                                "Tốc độ: $curSpeedKmh km/h\n" +
-                                "Khung: ${String.format("%.1f", jpg.size / 1024.0)} KB ($sendStr)\n" +
-                                "Rẽ: ${maneuver.distanceMeters}m • ${maneuver.streetName}\n" +
-                                "Tuyến: $routeStr"
+                                "Nguồn: $sourceStr\n" +
+                                "Hướng: ${curHeading.toInt()}° (La bàn: $compassStr)\n" +
+                                "Tốc độ: $curSpeedKmh km/h • ${String.format("%.1f", jpg.size / 1024.0)} KB ($sendStr)\n" +
+                                "Chỉ dẫn: ${maneuver.distanceTextOverride ?: "${maneuver.distanceMeters}m"} • ${maneuver.streetName}"
                     )
                 }
-                delay(150)
+                delay(120)
             }
         }
     }
@@ -326,7 +403,9 @@ class NavService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        GMapNotificationListener.onGMapChanged = null
         stopGps()
+        stopCompass()
         stopSim()
         renderJob?.cancel()
         bleSender.close()

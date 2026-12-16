@@ -1,5 +1,7 @@
 package com.motonav.app
 
+import android.graphics.Bitmap
+
 data class LatLon(
     val lat: Double,
     val lon: Double,
@@ -28,5 +30,9 @@ enum class TurnArrow {
 data class NextManeuver(
     val distanceMeters: Int,
     val streetName: String,
-    val arrow: TurnArrow
+    val arrow: TurnArrow,
+    val customIcon: Bitmap? = null,
+    val distanceTextOverride: String? = null,
+    val etaText: String? = null,
+    val fromGoogleMaps: Boolean = false
 )
