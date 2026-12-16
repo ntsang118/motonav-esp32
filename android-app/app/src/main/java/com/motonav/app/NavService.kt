@@ -52,7 +52,7 @@ class NavService : Service(), SensorEventListener {
         // Mac dinh TAT la ban de bo dien thoai trong tui quan khong bi xoay bay; dung 100% GPS heading!
         @Volatile var compassEnabled: Boolean = false
         @Volatile var overviewMode: Boolean = false
-        @Volatile var darkMode: Boolean = true
+        @Volatile var darkMode: Boolean = false
         @Volatile var userZoomScale: Float = 1.0f
         var onUiUpdate: (() -> Unit)? = null
     }
