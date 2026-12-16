@@ -18,6 +18,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var tvConnBadge: TextView
     private lateinit var btnGMapSync: Button
+    private lateinit var btnTheme: Button
     private lateinit var btnCompass: Button
     private lateinit var btnOverview: Button
     private lateinit var etWifiIp: EditText
@@ -31,6 +32,7 @@ class MainActivity : AppCompatActivity() {
 
         tvConnBadge = findViewById(R.id.tvConnBadge)
         btnGMapSync = findViewById(R.id.btnGMapSync)
+        btnTheme = findViewById(R.id.btnTheme)
         btnCompass = findViewById(R.id.btnCompass)
         btnOverview = findViewById(R.id.btnOverview)
         etWifiIp = findViewById(R.id.etWifiIp)
@@ -43,6 +45,10 @@ class MainActivity : AppCompatActivity() {
         btnGMapSync.setOnClickListener {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
             Toast.makeText(this, "Hãy bật quyền cho MotoNav Google Maps Sync", Toast.LENGTH_LONG).show()
+        }
+
+        btnTheme.setOnClickListener {
+            sendServiceAction(NavService.ACTION_TOGGLE_THEME)
         }
 
         btnCompass.setOnClickListener {
@@ -138,6 +144,9 @@ class MainActivity : AppCompatActivity() {
         val hasNotifAccess = NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName)
         btnGMapSync.text = if (hasNotifAccess) "GMap Sync: ĐÃ BẬT" else "Bật đồng bộ GMap"
         btnGMapSync.setBackgroundColor(Color.parseColor(if (hasNotifAccess) "#0B6E4F" else "#B45309"))
+
+        btnTheme.text = if (NavService.darkMode) "Nền: Đêm" else "Nền: Ngày"
+        btnTheme.setBackgroundColor(Color.parseColor(if (NavService.darkMode) "#1E293B" else "#0284C7"))
 
         btnCompass.text = if (NavService.compassEnabled) "La bàn" else "GPS"
         btnCompass.setBackgroundColor(Color.parseColor(if (NavService.compassEnabled) "#1E3A5F" else "#334155"))

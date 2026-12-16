@@ -39,6 +39,7 @@ class NavService : Service(), SensorEventListener {
         const val ACTION_TOGGLE_OVERVIEW = "TOGGLE_OVERVIEW"
         const val ACTION_ZOOM_IN = "ZOOM_IN"
         const val ACTION_ZOOM_OUT = "ZOOM_OUT"
+        const val ACTION_TOGGLE_THEME = "TOGGLE_THEME"
         const val ACTION_STOP = "STOP"
 
         const val EXTRA_WIFI_IP = "wifi_ip"
@@ -51,6 +52,7 @@ class NavService : Service(), SensorEventListener {
         // Mac dinh TAT la ban de bo dien thoai trong tui quan khong bi xoay bay; dung 100% GPS heading!
         @Volatile var compassEnabled: Boolean = false
         @Volatile var overviewMode: Boolean = false
+        @Volatile var darkMode: Boolean = true
         @Volatile var userZoomScale: Float = 1.0f
         var onUiUpdate: (() -> Unit)? = null
     }
@@ -158,6 +160,11 @@ class NavService : Service(), SensorEventListener {
             }
             ACTION_ZOOM_OUT -> {
                 userZoomScale = (userZoomScale - 0.15f).coerceIn(0.65f, 1.75f)
+                forceNextFrame()
+                onUiUpdate?.invoke()
+            }
+            ACTION_TOGGLE_THEME -> {
+                darkMode = !darkMode
                 forceNextFrame()
                 onUiUpdate?.invoke()
             }
@@ -391,9 +398,9 @@ class NavService : Service(), SensorEventListener {
 
                     val (preview, jpg) = if (overviewMode) {
                         // Che do Tong hanh trinh: luon ve ca activeRoute (neu da Share) de nhin toan tuyen
-                        renderer.renderOverview(pos, curSpeedKmh, limit, activeRoute, maneuver)
+                        renderer.renderOverview(pos, curSpeedKmh, limit, activeRoute, maneuver, darkMode)
                     } else {
-                        renderer.render(pos, curHeading, curSpeedKmh, limit, rtForDraw, maneuver, userZoomScale)
+                        renderer.render(pos, curHeading, curSpeedKmh, limit, rtForDraw, maneuver, userZoomScale, darkMode)
                     }
                     latestPreview = preview
 

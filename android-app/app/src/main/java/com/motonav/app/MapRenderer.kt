@@ -24,24 +24,25 @@ class MapRenderer(context: Context) {
         const val ZOOM = 16 // Rong gap doi zoom 17 (~300m phia truoc), phu hop chay xe may
     }
 
-    private val tileDir = File(context.cacheDir, "osm_tiles").apply { mkdirs() }
+    private val tileDir = File(context.cacheDir, "map_tiles_v2").apply { mkdirs() }
     private val memCache = object : LruCache<String, Bitmap>(64) {}
 
     private val frameBitmap = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
     private val canvas = Canvas(frameBitmap)
 
-    private val paintBg = Paint().apply { color = Color.rgb(27, 34, 44) }
+    private val paintBgDark = Paint().apply { color = Color.rgb(22, 30, 42) }
+    private val paintBgLight = Paint().apply { color = Color.rgb(232, 236, 240) }
     private val paintRouteBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(25, 103, 210)
+        color = Color.rgb(2, 132, 199)
         style = Paint.Style.STROKE
-        strokeWidth = 12f
+        strokeWidth = 11f
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
     private val paintRouteFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(66, 133, 244)
+        color = Color.rgb(56, 189, 248)
         style = Paint.Style.STROKE
-        strokeWidth = 8f
+        strokeWidth = 7f
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
@@ -139,37 +140,60 @@ class MapRenderer(context: Context) {
         return Pair(x, y)
     }
 
-    private fun getTileBitmap(z: Int, tx: Int, ty: Int): Bitmap? {
+    private fun getTileBitmap(z: Int, tx: Int, ty: Int, darkMode: Boolean): Bitmap? {
         val maxIdx = (1 shl z)
         if (ty < 0 || ty >= maxIdx) return null
         val wrappedTx = ((tx % maxIdx) + maxIdx) % maxIdx
-        val key = "${z}_${wrappedTx}_${ty}"
+        val style = if (darkMode) "dark" else "light"
+        val key = "${style}_${z}_${wrappedTx}_${ty}"
         memCache.get(key)?.let { return it }
 
         val file = File(tileDir, "$key.png")
         if (file.exists()) {
-            BitmapFactory.decodeFile(file.absolutePath)?.let { bmp ->
-                memCache.put(key, bmp)
-                return bmp
+            val decoded = BitmapFactory.decodeFile(file.absolutePath)
+            if (decoded != null) {
+                memCache.put(key, decoded)
+                return decoded
+            } else {
+                file.delete()
             }
         }
 
-        return try {
-            val url = "https://tile.openstreetmap.org/$z/$wrappedTx/$ty.png"
+        val sub = charArrayOf('a', 'b', 'c', 'd')[(wrappedTx + ty) and 3]
+        val urls = if (darkMode) {
+            listOf(
+                "https://$sub.basemaps.cartocdn.com/dark_all/$z/$wrappedTx/$ty.png",
+                "https://$sub.basemaps.cartocdn.com/rastertiles/voyager/$z/$wrappedTx/$ty.png"
+            )
+        } else {
+            listOf(
+                "https://$sub.basemaps.cartocdn.com/rastertiles/voyager/$z/$wrappedTx/$ty.png",
+                "https://tile.openstreetmap.org/$z/$wrappedTx/$ty.png"
+            )
+        }
+
+        for (url in urls) {
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 5000
                 readTimeout = 5000
-                setRequestProperty("User-Agent", "MotoNavAndroid/1.0")
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36")
             }
-            val bytes = conn.inputStream.readBytes()
-            conn.disconnect()
-            FileOutputStream(file).use { it.write(bytes) }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.also { bmp ->
-                memCache.put(key, bmp)
+            try {
+                if (conn.responseCode == 200) {
+                    val bytes = conn.inputStream.readBytes()
+                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    if (bmp != null) {
+                        FileOutputStream(file).use { it.write(bytes) }
+                        memCache.put(key, bmp)
+                        return bmp
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                conn.disconnect()
             }
-        } catch (_: Exception) {
-            null
         }
+        return null
     }
 
     /**
@@ -182,7 +206,8 @@ class MapRenderer(context: Context) {
         speedLimitKmh: Int?,
         route: RouteData?,
         maneuver: NextManeuver,
-        jpegQuality: Int = 66
+        darkMode: Boolean = true,
+        jpegQuality: Int = 70
     ): Pair<Bitmap, ByteArray> {
         val mapH = HEIGHT - BAR_H
         val centerScreenX = WIDTH / 2f
@@ -219,9 +244,9 @@ class MapRenderer(context: Context) {
         }
 
         val (cx, cy) = latLonToGlobalPx(centerLat, centerLon, overviewZoom)
-        canvas.drawRect(0f, 0f, WIDTH.toFloat(), HEIGHT.toFloat(), paintBg)
+        canvas.drawRect(0f, 0f, WIDTH.toFloat(), HEIGHT.toFloat(), if (darkMode) paintBgDark else paintBgLight)
 
-        // 1) Ban do nen OSM huong Bac len tren
+        // 1) Ban do nen huong Bac len tren
         canvas.save()
         canvas.clipRect(0, BAR_H, WIDTH, HEIGHT)
         canvas.translate(centerScreenX, centerScreenY)
@@ -232,7 +257,7 @@ class MapRenderer(context: Context) {
             for (dy in -1..1) {
                 val tx = cxTile + dx
                 val ty = cyTile + dy
-                val bmp = getTileBitmap(overviewZoom, tx, ty) ?: continue
+                val bmp = getTileBitmap(overviewZoom, tx, ty, darkMode) ?: continue
                 canvas.drawBitmap(bmp, (tx * TILE_SIZE - cx).toFloat(), (ty * TILE_SIZE - cy).toFloat(), null)
             }
         }
@@ -295,7 +320,8 @@ class MapRenderer(context: Context) {
         route: RouteData?,
         maneuver: NextManeuver,
         userZoomScale: Float = 1.0f,
-        jpegQuality: Int = 66
+        darkMode: Boolean = true,
+        jpegQuality: Int = 70
     ): Pair<Bitmap, ByteArray> {
         val bikeX = 160f
         val bikeY = 186f
@@ -305,9 +331,9 @@ class MapRenderer(context: Context) {
         val autoBoost = if (maneuver.distanceMeters in 1..80) 1.35f else 1.0f
         val zoomScale = userZoomScale * autoBoost
 
-        canvas.drawRect(0f, 0f, WIDTH.toFloat(), HEIGHT.toFloat(), paintBg)
+        canvas.drawRect(0f, 0f, WIDTH.toFloat(), HEIGHT.toFloat(), if (darkMode) paintBgDark else paintBgLight)
 
-        // 1) Ban do nen OSM xoay heading-up (man ngang rong 320x190)
+        // 1) Ban do nen xoay heading-up (man ngang rong 320x190)
         canvas.save()
         canvas.clipRect(0, BAR_H, WIDTH, HEIGHT)
         canvas.translate(bikeX, bikeY)
@@ -320,7 +346,7 @@ class MapRenderer(context: Context) {
             for (dy in -2..1) {
                 val tx = cxTile + dx
                 val ty = cyTile + dy
-                val bmp = getTileBitmap(ZOOM, tx, ty) ?: continue
+                val bmp = getTileBitmap(ZOOM, tx, ty, darkMode) ?: continue
                 val px = (tx * TILE_SIZE - cx).toFloat()
                 val py = (ty * TILE_SIZE - cy).toFloat()
                 canvas.drawBitmap(bmp, px, py, null)
