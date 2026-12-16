@@ -21,7 +21,7 @@ class MapRenderer(context: Context) {
         const val HEIGHT = 240
         const val BAR_H = 50
         const val TILE_SIZE = 256
-        const val ZOOM = 17
+        const val ZOOM = 16 // Rong gap doi zoom 17 (~300m phia truoc), phu hop chay xe may
     }
 
     private val tileDir = File(context.cacheDir, "osm_tiles").apply { mkdirs() }
@@ -294,14 +294,16 @@ class MapRenderer(context: Context) {
         speedLimitKmh: Int?,
         route: RouteData?,
         maneuver: NextManeuver,
+        userZoomScale: Float = 1.0f,
         jpegQuality: Int = 66
     ): Pair<Bitmap, ByteArray> {
         val bikeX = 160f
         val bikeY = 186f
         val (cx, cy) = latLonToGlobalPx(pos.lat, pos.lon)
 
-        // Auto-Zoom: phong to 1.35x khi gan nga re (< 80m)
-        val zoomScale = if (maneuver.distanceMeters in 1..80) 1.35f else 1.0f
+        // Auto-Zoom: phong to 1.35x khi gan nga re (< 80m), ket hop muc zoom nguoi dung chon
+        val autoBoost = if (maneuver.distanceMeters in 1..80) 1.35f else 1.0f
+        val zoomScale = userZoomScale * autoBoost
 
         canvas.drawRect(0f, 0f, WIDTH.toFloat(), HEIGHT.toFloat(), paintBg)
 

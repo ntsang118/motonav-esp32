@@ -53,6 +53,14 @@ class MainActivity : AppCompatActivity() {
             sendServiceAction(NavService.ACTION_TOGGLE_OVERVIEW)
         }
 
+        findViewById<Button>(R.id.btnZoomOut).setOnClickListener {
+            sendServiceAction(NavService.ACTION_ZOOM_OUT)
+        }
+
+        findViewById<Button>(R.id.btnZoomIn).setOnClickListener {
+            sendServiceAction(NavService.ACTION_ZOOM_IN)
+        }
+
         findViewById<Button>(R.id.btnConnectBle).setOnClickListener {
             etWifiIp.visibility = View.GONE
             sendServiceAction(NavService.ACTION_CONNECT_BLE)
