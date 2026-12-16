@@ -26,10 +26,12 @@ jobs:
 
       - name: Build Debug APK
         working-directory: android-app
-        run: gradle assembleDebug
+        run: |
+          gradle assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/MotoNav-v${{ github.run_number }}.apk
 
       - name: Upload MotoNav APK
         uses: actions/upload-artifact@v4
         with:
-          name: MotoNav-debug-apk
-          path: android-app/app/build/outputs/apk/debug/app-debug.apk
+          name: MotoNav-v${{ github.run_number }}
+          path: android-app/app/build/outputs/apk/debug/MotoNav-v${{ github.run_number }}.apk
