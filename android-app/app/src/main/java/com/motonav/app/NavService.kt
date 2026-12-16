@@ -19,9 +19,10 @@ import kotlin.math.abs
 
 /**
  * Foreground Service chay nen 100% ngay ca khi tat nut nguon man hinh dien thoai.
- * - Dong bo truc tiep mui ten/khoang cach/ten duong/ETA tu Google Maps (khong can Share lai khi doi duong).
- * - Xoay ban do theo dien thoai bang cam bien la ban (TYPE_ROTATION_VECTOR) giong che do "Ve giua" Google Maps.
- * - Tu chuyen sang huong GPS khi chay xe (>= 6 km/h) de bo tui quan van dung huong.
+ * - Dong bo truc tiep mui ten/khoang cach/ten duong/ETA tu Google Maps.
+ * - Lay toc do gioi han doan duong (maxspeed) tu OpenStreetMap.
+ * - Mac dinh dung che do "Tui quan / GPS muot" (giong che do Ve giua khi chay xe cua Google Maps):
+ *   tu xoay theo huong di chuyen GPS (ke ca khi di cham > 3m) va giu nguyen huong khi dung den do.
  */
 class NavService : Service(), SensorEventListener {
 
@@ -44,7 +45,8 @@ class NavService : Service(), SensorEventListener {
         @Volatile var latestStats: String = "Trạng thái: Chờ"
         @Volatile var latestConnText: String = "Chưa kết nối"
         @Volatile var latestConnOk: Boolean = false
-        @Volatile var compassEnabled: Boolean = true
+        // Mac dinh TAT la ban de bo dien thoai trong tui quan khong bi xoay bay; dung 100% GPS heading!
+        @Volatile var compassEnabled: Boolean = false
         var onUiUpdate: (() -> Unit)? = null
     }
 
@@ -52,6 +54,7 @@ class NavService : Service(), SensorEventListener {
     private lateinit var renderer: MapRenderer
     private lateinit var bleSender: BleSender
     private val wifiSender = WifiSender()
+    private val speedLimitProvider = SpeedLimitProvider()
     private var wakeLock: PowerManager.WakeLock? = null
 
     @Volatile private var useWifi = false
@@ -65,6 +68,7 @@ class NavService : Service(), SensorEventListener {
     @Volatile private var mode = "Chờ"
     @Volatile private var isSimulating = false
 
+    private var lastGpsFixForBearing: LatLon? = null
     private var lastSentPos: LatLon? = null
     private var lastSentHeading = -999f
     private var lastSentTime = 0L
@@ -92,7 +96,6 @@ class NavService : Service(), SensorEventListener {
         locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
 
-        // Khi Google Maps thay doi mui ten / khoang cach / doi cung duong -> ve & gui ngay lap tuc
         GMapNotificationListener.onGMapChanged = {
             forceNextFrame()
         }
@@ -154,7 +157,7 @@ class NavService : Service(), SensorEventListener {
             ACTION_START_GPS -> {
                 stopSim()
                 startGps()
-                if (compassEnabled) startCompass()
+                if (compassEnabled) startCompass() else stopCompass()
                 ensureRenderLoop()
             }
             ACTION_START_SIM -> {
@@ -196,21 +199,18 @@ class NavService : Service(), SensorEventListener {
     override fun onSensorChanged(event: SensorEvent) {
         if (event.sensor.type != Sensor.TYPE_ROTATION_VECTOR) return
         if (!compassEnabled || isSimulating) return
-        // Khi dang chay nhanh (>= 6 km/h), uu tien huong di chuyen cua GPS (de bo tui khong bi sai huong)
         if (curSpeedKmh >= 6) return
 
         SensorManager.getRotationMatrixFromVector(rotMatrix, event.values)
         SensorManager.getOrientation(rotMatrix, orientAngles)
         val azimuthDeg = ((Math.toDegrees(orientAngles[0].toDouble()) + 360.0) % 360.0).toFloat()
-
-        // Loc muot goc xoay vong tron (0..360) tranh bi giat
         curHeading = smoothAngle(curHeading, azimuthDeg, 0.25f)
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
     private fun smoothAngle(current: Float, target: Float, alpha: Float): Float {
-        var diff = (target - current + 540f) % 360f - 180f
+        val diff = (target - current + 540f) % 360f - 180f
         if (abs(diff) < 1.5f) return current
         return (current + diff * alpha + 360f) % 360f
     }
@@ -222,7 +222,7 @@ class NavService : Service(), SensorEventListener {
     @SuppressLint("MissingPermission")
     private fun startGps() {
         isSimulating = false
-        mode = "GPS + Đồng bộ Google Maps"
+        mode = "GPS + Google Maps"
         if (wakeLock?.isHeld == false) wakeLock?.acquire(6 * 60 * 60 * 1000L)
         val lm = locationManager ?: return
         try {
@@ -244,27 +244,48 @@ class NavService : Service(), SensorEventListener {
     private val locListener = LocationListener { loc -> updateLocation(loc) }
 
     private fun updateLocation(loc: Location) {
-        curPos = LatLon(loc.latitude, loc.longitude)
+        val newPos = LatLon(loc.latitude, loc.longitude)
+        curPos = newPos
         val kmh = (loc.speed * 3.6f).toInt()
         curSpeedKmh = kmh
-        // Khi chay >= 6 km/h (hoac tat la ban va >= 3 km/h), lay huong tu GPS
-        val speedThreshold = if (compassEnabled) 6 else 3
-        if (loc.hasBearing() && kmh >= speedThreshold) {
-            curHeading = loc.bearing
+
+        // 1) Tinh huong di chuyen GPS (chuan che do "Ve giua" khi bo tui quan)
+        if (loc.hasBearing() && kmh >= 4) {
+            curHeading = smoothAngle(curHeading, loc.bearing, 0.5f)
+            lastGpsFixForBearing = newPos
+        } else {
+            // Khi di cham (< 4 km/h): chi cap nhat huong neu thuc su dich chuyen >= 3.5m
+            // (con dung den do thi GIU NGUYEN huong cu, khong bi xoay loan theo tui quan)
+            val prevFix = lastGpsFixForBearing
+            if (prevFix == null) {
+                lastGpsFixForBearing = newPos
+            } else if (Router.haversineM(prevFix.lat, prevFix.lon, newPos.lat, newPos.lon) >= 3.5) {
+                val b = Router.bearingDeg(prevFix.lat, prevFix.lon, newPos.lat, newPos.lon)
+                curHeading = smoothAngle(curHeading, b, 0.5f)
+                lastGpsFixForBearing = newPos
+            }
         }
 
-        // Neu Google Maps KHONG dan duong, moi dung Auto Re-route cua OSRM
+        // 2) Cap nhat toc do gioi han doan duong (chay ngam, khong chan UI)
+        if (speedLimitProvider.shouldQuery(newPos)) {
+            scope.launch {
+                speedLimitProvider.refreshBlocking(newPos)
+                forceNextFrame()
+            }
+        }
+
+        // 3) Auto Re-route neu dung tuyen OSRM (khi Google Maps khong dan duong)
         if (GMapNotificationListener.activeManeuver == null) {
             val rt = activeRoute
             val dst = destPos
             val now = System.currentTimeMillis()
             if (rt != null && dst != null && now - lastRerouteTime > 12_000L) {
-                val offDist = Router.distanceToRouteMeters(curPos, rt)
+                val offDist = Router.distanceToRouteMeters(newPos, rt)
                 if (offDist > 40.0) {
                     lastRerouteTime = now
                     scope.launch {
                         updateStats("Lệch tuyến (${offDist.toInt()}m), đang tính lại đường...")
-                        Router.fetchRoute(curPos, dst)?.let { newRt ->
+                        Router.fetchRoute(newPos, dst)?.let { newRt ->
                             activeRoute = newRt
                             forceNextFrame()
                         }
@@ -294,6 +315,9 @@ class NavService : Service(), SensorEventListener {
                     curPos = p0
                     curHeading = Router.bearingDeg(p0.lat, p0.lon, p1.lat, p1.lon)
                     curSpeedKmh = 35
+                    if (speedLimitProvider.shouldQuery(p0)) {
+                        launch { speedLimitProvider.refreshBlocking(p0) }
+                    }
                     idx++
                 }
                 delay(700)
@@ -320,7 +344,6 @@ class NavService : Service(), SensorEventListener {
         val prev = lastSentPos ?: return true
         val moved = Router.haversineM(prev.lat, prev.lon, curPos.lat, curPos.lon)
         val turned = angleDiff(curHeading, lastSentHeading)
-        // Xoay dien thoai > 4 do la gui khung moi ngay (muot nhu Google Maps "Ve giua")
         return moved > 2.0 || turned > 4f || (now - lastSentTime > 2500L)
     }
 
@@ -332,12 +355,11 @@ class NavService : Service(), SensorEventListener {
                     forceDirty = false
                     val pos = curPos
                     val gmap = GMapNotificationListener.activeManeuver
-                    // Khi Google Maps dang dan duong: lay chi dan truc tiep tu Google Maps
-                    // va an tuyen OSRM de khong bi ve lech cung duong.
                     val rtForDraw = if (gmap != null) null else activeRoute
                     val maneuver = gmap ?: Router.nextManeuver(pos, activeRoute)
+                    val limit = speedLimitProvider.currentLimitKmh
 
-                    val (preview, jpg) = renderer.render(pos, curHeading, curSpeedKmh, rtForDraw, maneuver)
+                    val (preview, jpg) = renderer.render(pos, curHeading, curSpeedKmh, limit, rtForDraw, maneuver)
                     latestPreview = preview
 
                     val sent = if (useWifi) {
@@ -353,15 +375,16 @@ class NavService : Service(), SensorEventListener {
 
                     val sourceStr = if (gmap != null) "Google Maps (Tự đồng bộ)" else (
                             activeRoute?.let { "${it.destinationLabel} (${String.format("%.1f", it.distanceMeters / 1000.0)} km)" }
-                                ?: "Chỉ hiện bản đồ quanh xe"
+                                ?: "Bản đồ quanh xe"
                             )
                     val sendStr = if (sent) "Đã gửi" else "Chờ ESP32"
-                    val compassStr = if (compassEnabled) "BẬT" else "TẮT"
+                    val limitStr = limit?.let { "$it km/h" } ?: "--"
+                    val headMode = if (compassEnabled) "La bàn" else "GPS (Túi quần)"
                     updateStats(
-                        "Chế độ: $mode\n" +
+                        "Chế độ: $mode • $headMode\n" +
                                 "Nguồn: $sourceStr\n" +
-                                "Hướng: ${curHeading.toInt()}° (La bàn: $compassStr)\n" +
-                                "Tốc độ: $curSpeedKmh km/h • ${String.format("%.1f", jpg.size / 1024.0)} KB ($sendStr)\n" +
+                                "Tốc độ: $curSpeedKmh km/h (Giới hạn: $limitStr)\n" +
+                                "Khung: ${String.format("%.1f", jpg.size / 1024.0)} KB ($sendStr) • Hướng: ${curHeading.toInt()}°\n" +
                                 "Chỉ dẫn: ${maneuver.distanceTextOverride ?: "${maneuver.distanceMeters}m"} • ${maneuver.streetName}"
                     )
                 }

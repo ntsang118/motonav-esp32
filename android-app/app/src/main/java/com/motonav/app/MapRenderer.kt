@@ -11,15 +11,15 @@ import java.net.URL
 import kotlin.math.*
 
 /**
- * Ve ban do OpenStreetMap that 240x320 xoay heading-up + Auto-Zoom gan nga re
- * + thanh chi dan xanh la kieu Google Maps, xuat JPEG ~10-18 KB.
+ * Ve ban do OpenStreetMap that MAN HINH NGANG 320x240 xoay heading-up + Auto-Zoom gan nga re
+ * + thanh chi dan xanh la Google Maps + bien bao toc do gioi han (canh bao do khi vuot toc do).
  */
 class MapRenderer(context: Context) {
 
     companion object {
-        const val WIDTH = 240
-        const val HEIGHT = 320
-        const val BAR_H = 56
+        const val WIDTH = 320
+        const val HEIGHT = 240
+        const val BAR_H = 50
         const val TILE_SIZE = 256
         const val ZOOM = 17
     }
@@ -53,18 +53,27 @@ class MapRenderer(context: Context) {
     private val paintArrowStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         style = Paint.Style.STROKE
-        strokeWidth = 5f
+        strokeWidth = 4.5f
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
     private val paintDistText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
-        textSize = 22f
+        textSize = 21f
         typeface = Typeface.DEFAULT_BOLD
     }
     private val paintStreetText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(215, 245, 230)
         textSize = 14f
+    }
+    private val paintEtaBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(8, 82, 58)
+        style = Paint.Style.FILL
+    }
+    private val paintEtaText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(225, 250, 238)
+        textSize = 12f
+        textAlign = Paint.Align.RIGHT
     }
     private val paintPuckBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(66, 133, 244)
@@ -79,19 +88,47 @@ class MapRenderer(context: Context) {
         color = Color.WHITE
         style = Paint.Style.FILL
     }
+    private val paintSpeedWarnBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(211, 47, 47)
+        style = Paint.Style.FILL
+    }
     private val paintSpeedStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(150, 150, 150)
+        color = Color.rgb(130, 130, 130)
         style = Paint.Style.STROKE
         strokeWidth = 1.5f
     }
     private val paintSpeedNum = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(18, 18, 18)
-        textSize = 20f
+        textSize = 19f
         typeface = Typeface.DEFAULT_BOLD
+        textAlign = Paint.Align.CENTER
+    }
+    private val paintSpeedNumWarn = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = 19f
+        typeface = Typeface.DEFAULT_BOLD
+        textAlign = Paint.Align.CENTER
     }
     private val paintSpeedUnit = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(90, 90, 90)
-        textSize = 11f
+        textSize = 10f
+        textAlign = Paint.Align.CENTER
+    }
+    private val paintSpeedUnitWarn = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(255, 225, 225)
+        textSize = 10f
+        textAlign = Paint.Align.CENTER
+    }
+    private val paintLimitRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(211, 47, 47)
+        style = Paint.Style.STROKE
+        strokeWidth = 4.5f
+    }
+    private val paintLimitNum = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(18, 18, 18)
+        textSize = 16f
+        typeface = Typeface.DEFAULT_BOLD
+        textAlign = Paint.Align.CENTER
     }
 
     private fun latLonToGlobalPx(lat: Double, lon: Double, z: Int = ZOOM): Pair<Double, Double> {
@@ -136,12 +173,13 @@ class MapRenderer(context: Context) {
         pos: LatLon,
         headingDeg: Float,
         speedKmh: Int,
+        speedLimitKmh: Int?,
         route: RouteData?,
         maneuver: NextManeuver,
         jpegQuality: Int = 66
     ): Pair<Bitmap, ByteArray> {
-        val bikeX = 120f
-        val bikeY = 248f
+        val bikeX = 160f
+        val bikeY = 186f
         val (cx, cy) = latLonToGlobalPx(pos.lat, pos.lon)
 
         // Auto-Zoom: phong to 1.35x khi gan nga re (< 80m)
@@ -149,7 +187,7 @@ class MapRenderer(context: Context) {
 
         canvas.drawRect(0f, 0f, WIDTH.toFloat(), HEIGHT.toFloat(), paintBg)
 
-        // 1) Ban do nen OSM xoay heading-up
+        // 1) Ban do nen OSM xoay heading-up (man ngang rong 320x190)
         canvas.save()
         canvas.clipRect(0, BAR_H, WIDTH, HEIGHT)
         canvas.translate(bikeX, bikeY)
@@ -158,7 +196,7 @@ class MapRenderer(context: Context) {
 
         val cxTile = floor(cx / TILE_SIZE).toInt()
         val cyTile = floor(cy / TILE_SIZE).toInt()
-        for (dx in -1..1) {
+        for (dx in -2..2) {
             for (dy in -2..1) {
                 val tx = cxTile + dx
                 val ty = cyTile + dy
@@ -169,7 +207,7 @@ class MapRenderer(context: Context) {
             }
         }
 
-        // 2) Tuyen duong xanh kieu Google Maps
+        // 2) Tuyen duong xanh kieu Google Maps (neu khong dang dong bo Google Maps)
         if (route != null && route.coords.size >= 2) {
             val path = Path()
             var started = false
@@ -177,8 +215,7 @@ class MapRenderer(context: Context) {
                 val (gx, gy) = latLonToGlobalPx(pt.lat, pt.lon)
                 val rx = (gx - cx).toFloat()
                 val ry = (gy - cy).toFloat()
-                // Bo qua diem qua xa de ve nhanh
-                if (abs(rx) > 600f && abs(ry) > 600f && started) continue
+                if (abs(rx) > 650f && abs(ry) > 650f && started) continue
                 if (!started) {
                     path.moveTo(rx, ry)
                     started = true
@@ -191,11 +228,10 @@ class MapRenderer(context: Context) {
         }
         canvas.restore()
 
-        // 3) Thanh chi dan xanh la phia tren
+        // 3) Thanh chi dan xanh la phia tren (320x50)
         canvas.drawRect(0f, 0f, WIDTH.toFloat(), BAR_H.toFloat(), paintBar)
         if (maneuver.customIcon != null) {
-            // Ve dung icon mui ten that tu Google Maps (vong xuyen, nga ba, re trai/phai...)
-            canvas.drawBitmap(maneuver.customIcon, 10f, 7f, null)
+            canvas.drawBitmap(maneuver.customIcon, 8f, 4f, null)
         } else {
             drawTurnArrow(maneuver.arrow)
         }
@@ -205,35 +241,46 @@ class MapRenderer(context: Context) {
         } else {
             "${maneuver.distanceMeters} m"
         }
-        canvas.drawText(distStr, 60f, 25f, paintDistText)
-        canvas.drawText(maneuver.streetName.take(22), 60f, 46f, paintStreetText)
+        canvas.drawText(distStr, 58f, 23f, paintDistText)
+        canvas.drawText(maneuver.streetName.take(30), 58f, 42f, paintStreetText)
 
-        // Hien thi ETA goc duoi phai neu co tu Google Maps
+        // ETA o goc tren phai neu co tu Google Maps
         if (!maneuver.etaText.isNullOrBlank()) {
-            val etaRect = RectF(108f, 282f, 234f, 312f)
-            canvas.drawRoundRect(etaRect, 8f, 8f, paintSpeedBg)
-            canvas.drawRoundRect(etaRect, 8f, 8f, paintSpeedStroke)
-            canvas.drawText(maneuver.etaText.take(18), 115f, 302f, paintSpeedUnit)
+            val etaShort = maneuver.etaText.take(18)
+            val w = paintEtaText.measureText(etaShort) + 12f
+            val r = RectF(WIDTH - w - 6f, 6f, WIDTH - 6f, 24f)
+            canvas.drawRoundRect(r, 6f, 6f, paintEtaBg)
+            canvas.drawText(etaShort, WIDTH - 12f, 19f, paintEtaText)
         }
 
         // 4) Bieu tuong xe
-        canvas.drawCircle(bikeX, bikeY, 13f, paintWhite)
-        canvas.drawCircle(bikeX, bikeY, 13f, paintPuckBorder)
+        canvas.drawCircle(bikeX, bikeY, 12f, paintWhite)
+        canvas.drawCircle(bikeX, bikeY, 12f, paintPuckBorder)
         val puckPath = Path().apply {
-            moveTo(bikeX, bikeY - 8f)
-            lineTo(bikeX - 6f, bikeY + 6f)
-            lineTo(bikeX, bikeY + 3f)
-            lineTo(bikeX + 6f, bikeY + 6f)
+            moveTo(bikeX, bikeY - 7.5f)
+            lineTo(bikeX - 5.5f, bikeY + 5.5f)
+            lineTo(bikeX, bikeY + 2.5f)
+            lineTo(bikeX + 5.5f, bikeY + 5.5f)
             close()
         }
         canvas.drawPath(puckPath, paintPuckArrow)
 
-        // 5) Hop toc do goc duoi trai
-        val speedRect = RectF(8f, 276f, 72f, 312f)
-        canvas.drawRoundRect(speedRect, 8f, 8f, paintSpeedBg)
+        // 5) Cum toc do + Bien bao gioi han toc do (goc duoi trai)
+        val overSpeed = speedLimitKmh != null && speedKmh > speedLimitKmh
+        val speedRect = RectF(8f, 192f, 58f, 232f)
+        canvas.drawRoundRect(speedRect, 8f, 8f, if (overSpeed) paintSpeedWarnBg else paintSpeedBg)
         canvas.drawRoundRect(speedRect, 8f, 8f, paintSpeedStroke)
-        canvas.drawText(speedKmh.toString(), 15f, 301f, paintSpeedNum)
-        canvas.drawText("km", 46f, 301f, paintSpeedUnit)
+        canvas.drawText(speedKmh.toString(), 33f, 214f, if (overSpeed) paintSpeedNumWarn else paintSpeedNum)
+        canvas.drawText("km/h", 33f, 227f, if (overSpeed) paintSpeedUnitWarn else paintSpeedUnit)
+
+        // Bien tron vien do gioi han toc do chuan VN (VD: 50 / 60)
+        if (speedLimitKmh != null) {
+            val lx = 84f
+            val ly = 212f
+            canvas.drawCircle(lx, ly, 19f, paintWhite)
+            canvas.drawCircle(lx, ly, 17f, paintLimitRing)
+            canvas.drawText(speedLimitKmh.toString(), lx, ly + 6f, paintLimitNum)
+        }
 
         val baos = ByteArrayOutputStream(16384)
         frameBitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality, baos)
@@ -245,34 +292,34 @@ class MapRenderer(context: Context) {
         val p = Path()
         when (arrow) {
             TurnArrow.RIGHT, TurnArrow.SLIGHT_RIGHT -> {
-                p.moveTo(22f, 44f); p.lineTo(22f, 22f); p.lineTo(42f, 22f)
+                p.moveTo(20f, 40f); p.lineTo(20f, 20f); p.lineTo(38f, 20f)
                 canvas.drawPath(p, paintArrowStroke)
                 val head = Path().apply {
-                    moveTo(48f, 22f); lineTo(36f, 12f); lineTo(36f, 32f); close()
+                    moveTo(45f, 20f); lineTo(34f, 11f); lineTo(34f, 29f); close()
                 }
                 canvas.drawPath(head, paintWhite)
             }
             TurnArrow.LEFT, TurnArrow.SLIGHT_LEFT -> {
-                p.moveTo(42f, 44f); p.lineTo(42f, 22f); p.lineTo(22f, 22f)
+                p.moveTo(40f, 40f); p.lineTo(40f, 20f); p.lineTo(22f, 20f)
                 canvas.drawPath(p, paintArrowStroke)
                 val head = Path().apply {
-                    moveTo(16f, 22f); lineTo(28f, 12f); lineTo(28f, 32f); close()
+                    moveTo(15f, 20f); lineTo(26f, 11f); lineTo(26f, 29f); close()
                 }
                 canvas.drawPath(head, paintWhite)
             }
             TurnArrow.UTURN -> {
-                p.moveTo(38f, 44f); p.lineTo(38f, 18f); p.lineTo(22f, 18f); p.lineTo(22f, 34f)
+                p.moveTo(36f, 40f); p.lineTo(36f, 16f); p.lineTo(20f, 16f); p.lineTo(20f, 32f)
                 canvas.drawPath(p, paintArrowStroke)
                 val head = Path().apply {
-                    moveTo(22f, 42f); lineTo(14f, 30f); lineTo(30f, 30f); close()
+                    moveTo(20f, 39f); lineTo(13f, 28f); lineTo(27f, 28f); close()
                 }
                 canvas.drawPath(head, paintWhite)
             }
             else -> {
-                p.moveTo(32f, 44f); p.lineTo(32f, 16f)
+                p.moveTo(29f, 40f); p.lineTo(29f, 15f)
                 canvas.drawPath(p, paintArrowStroke)
                 val head = Path().apply {
-                    moveTo(32f, 8f); lineTo(22f, 20f); lineTo(42f, 20f); close()
+                    moveTo(29f, 7f); lineTo(20f, 19f); lineTo(38f, 19f); close()
                 }
                 canvas.drawPath(head, paintWhite)
             }

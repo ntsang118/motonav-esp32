@@ -100,8 +100,8 @@
                     android:id="@+id/btnCompass"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:backgroundTint="#1E3A5F"
-                    android:text="La bàn: BẬT"
+                    android:backgroundTint="#334155"
+                    android:text="Hướng: GPS"
                     android:textAllCaps="false"
                     android:textColor="#FFFFFF" />
             </LinearLayout>
@@ -209,31 +209,30 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- Card 3: Preview man hinh 240x320 -->
+        <!-- Card 3: Preview man hinh ngang 320x240 -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:background="#19222C"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
+            android:gravity="center_horizontal"
+            android:orientation="vertical"
             android:padding="12dp">
 
             <ImageView
                 android:id="@+id/ivPreview"
-                android:layout_width="168dp"
-                android:layout_height="224dp"
+                android:layout_width="280dp"
+                android:layout_height="210dp"
                 android:background="#000000"
                 android:contentDescription="ESP32 Preview"
                 android:scaleType="fitCenter" />
 
             <TextView
                 android:id="@+id/tvStats"
-                android:layout_width="0dp"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="12dp"
-                android:layout_weight="1"
+                android:layout_marginTop="10dp"
                 android:lineSpacingExtra="4dp"
-                android:text="Trạng thái: Chờ\nTốc độ: 0 km/h\nKhung hình: 0 KB\nTuyến: Chưa chọn\n\nCó thể bấm nút nguồn tắt màn hình điện thoại khi đang chạy GPS!"
+                android:text="Trạng thái: Chờ\nTốc độ: 0 km/h (Giới hạn: --)\nChế độ mặc định: Hướng GPS (bỏ túi quần thoải mái)"
                 android:textColor="#CBD5E1"
                 android:textSize="13sp" />
         </LinearLayout>

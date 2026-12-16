@@ -125,7 +125,7 @@ class MainActivity : AppCompatActivity() {
         btnGMapSync.text = if (hasNotifAccess) "GMap Sync: ĐÃ BẬT" else "Bật đồng bộ GMap"
         btnGMapSync.setBackgroundColor(Color.parseColor(if (hasNotifAccess) "#0B6E4F" else "#B45309"))
 
-        btnCompass.text = if (NavService.compassEnabled) "La bàn: BẬT" else "La bàn: TẮT"
+        btnCompass.text = if (NavService.compassEnabled) "Hướng: La bàn" else "Hướng: GPS"
         btnCompass.setBackgroundColor(Color.parseColor(if (NavService.compassEnabled) "#1E3A5F" else "#334155"))
 
         tvConnBadge.text = NavService.latestConnText
