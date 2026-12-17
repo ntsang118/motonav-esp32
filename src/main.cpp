@@ -161,7 +161,7 @@ void setup() {
   pinMode(BTN_EXT_PIN, INPUT_PULLUP);
 
   tft.init();
-  tft.setRotation(1); // Man hinh ngang 320x240 (doi thanh 3 neu muon lat nguoc 180 do)
+  tft.setRotation(3); // Man hinh ngang 320x240 dung chieu mach da han
   tft.fillScreen(TFT_BLACK);
 
   TJpgDec.setJpgScale(1);

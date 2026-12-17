@@ -443,13 +443,13 @@ class MapRenderer(context: Context) {
     }
 
     /**
-     * Vien thuoc den mo tren cung: cham xanh + gio hien tai (+ ETA neu co).
+     * Vien thuoc den mo tren cung: cham xanh + gio hien tai (+ thoi gian / quang duong / ETA tu Google Maps).
      */
     private fun drawTopClockPill(extraText: String?) {
         val nowStr = timeFmt.format(Date())
-        val label = if (!extraText.isNullOrBlank()) "$nowStr  •  ${extraText.take(18)}" else nowStr
+        val label = if (!extraText.isNullOrBlank()) "$nowStr  •  ${extraText.take(28)}" else nowStr
         val textW = paintTopPillText.measureText(label)
-        val pillW = textW + 28f
+        val pillW = min(WIDTH - 12f, textW + 28f)
         val left = (WIDTH - pillW) / 2f
         val rect = RectF(left, 6f, left + pillW, 25f)
         canvas.drawRoundRect(rect, 10f, 10f, paintTopPill)

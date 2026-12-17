@@ -10,9 +10,12 @@ import android.service.notification.StatusBarNotification
 import kotlin.math.roundToInt
 
 /**
- * Doc truc tiep thong bao dan duong cua Google Maps (com.google.android.apps.maps):
- * lay icon mui ten re that, khoang cach, ten duong va gio den (ETA).
- * Khi doi cung duong tren Google Maps, du lieu cap nhat tuc thi khong can Share lai.
+ * Doc truc tiep TOAN BO thong tin dan duong tu thong bao Google Maps (com.google.android.apps.maps):
+ * - Icon mui ten re that (getLargeIcon)
+ * - Khoang cach toi nga re (EXTRA_TITLE / EXTRA_TEXT)
+ * - Ten duong / chi dan chi tiet (EXTRA_TEXT / EXTRA_BIG_TEXT)
+ * - Thoi gian con lai, quang duong con lai, gio den ETA (EXTRA_SUB_TEXT)
+ * Theo doi dung `sbn.key` de khong bi thong bao phu xoa nham du lieu dan duong!
  */
 class GMapNotificationListener : NotificationListenerService() {
 
@@ -20,6 +23,7 @@ class GMapNotificationListener : NotificationListenerService() {
         const val GMAPS_PKG = "com.google.android.apps.maps"
 
         @Volatile var activeManeuver: NextManeuver? = null
+        @Volatile var activeNotifKey: String? = null
         @Volatile var lastUpdateMs: Long = 0L
         var onGMapChanged: (() -> Unit)? = null
 
@@ -29,9 +33,9 @@ class GMapNotificationListener : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         try {
-            activeNotifications?.firstOrNull { it.packageName == GMAPS_PKG }?.let {
-                parseNotification(it)
-            }
+            activeNotifications
+                ?.filter { it.packageName == GMAPS_PKG && it.isOngoing }
+                ?.forEach { parseNotification(it) }
         } catch (_: Exception) {
         }
     }
@@ -43,8 +47,9 @@ class GMapNotificationListener : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         if (sbn == null || sbn.packageName != GMAPS_PKG) return
-        // Chi xoa neu la thong bao dan duong dang chay
-        if (sbn.isOngoing || activeManeuver != null) {
+        // Chi xoa khi dung thong bao dan duong dang theo doi bi dong (khong bi thong bao phu xoa nham)
+        if (sbn.key == activeNotifKey || (activeNotifKey == null && sbn.isOngoing)) {
+            activeNotifKey = null
             activeManeuver = null
             lastUpdateMs = System.currentTimeMillis()
             onGMapChanged?.invoke()
@@ -55,36 +60,43 @@ class GMapNotificationListener : NotificationListenerService() {
         val notif = sbn.notification ?: return
         val extras = notif.extras ?: return
 
+        // Chi lay thong bao dang dan duong lien tuc (isOngoing) de tranh bat nham quang cao/goi y
+        if (!sbn.isOngoing) return
+
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
         val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
 
-        // Bo qua cac thong bao quang cao/goi y khong phai dan duong
-        if (title.isEmpty() && text.isEmpty()) return
-        if (!sbn.isOngoing && DIST_REGEX.find("$title $text") == null) return
+        val bodyText = if (bigText.length > text.length) bigText else text
+        if (title.isEmpty() && bodyText.isEmpty()) return
 
         val iconBitmap = extractLargeIcon(notif)
-        val combined = "$title $text"
-        val distMatch = DIST_REGEX.find(combined)
+        val combined = "$title $bodyText"
+        val distMatch = DIST_REGEX.find(title) ?: DIST_REGEX.find(bodyText)
         val distMeters = parseDistanceMeters(distMatch)
 
-        // Hien thi gon gang: neu co khoang cach ("40 m") thi dong 1 = "40 m", dong 2 = ten duong;
-        // neu khong co khoang cach ("Huong ve So 3") thi dong 1 = tieu de, dong 2 = phu de/text.
         val topLine: String
         val bottomLine: String
         if (distMatch != null) {
             topLine = distMatch.value
-            val cleanText = text.replace(distMatch.value, "").trim(' ', '·', '-', '–')
-            val cleanTitle = title.replace(distMatch.value, "").trim(' ', '·', '-', '–')
-            bottomLine = cleanText.ifEmpty { cleanTitle }.ifEmpty { "Đi thẳng" }
+            val cleanBody = bodyText.replace(distMatch.value, "").trim(' ', '·', '-', '–', '\n')
+            val cleanTitle = title.replace(distMatch.value, "").trim(' ', '·', '-', '–', '\n')
+            bottomLine = cleanBody.ifEmpty { cleanTitle }.ifEmpty { "Đi thẳng" }
         } else {
-            topLine = title.ifEmpty { "Đi thẳng" }.take(20)
-            bottomLine = text.ifEmpty { "" }
+            topLine = title.ifEmpty { bodyText }.lines().first().take(22)
+            bottomLine = if (bodyText.isNotEmpty() && bodyText != title) {
+                bodyText.lines().first().take(28)
+            } else {
+                ""
+            }
         }
 
         val arrow = guessArrowFromText(combined)
-        val eta = subText.takeIf { it.isNotBlank() }
+        // Tan dung toan bo thong tin thoi gian + quang duong con lai + gio den tu subText (VD: "15 phut · 4,2 km · 19:50")
+        val eta = subText.replace("\n", " · ").trim().takeIf { it.isNotBlank() }
 
+        activeNotifKey = sbn.key
         activeManeuver = NextManeuver(
             distanceMeters = distMeters,
             streetName = bottomLine,

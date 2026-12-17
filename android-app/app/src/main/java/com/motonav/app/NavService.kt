@@ -70,7 +70,7 @@ class NavService : Service(), SensorEventListener {
     @Volatile private var useWifi = false
     @Volatile private var wifiIp = "192.168.4.1"
 
-    @Volatile private var curPos = LatLon(10.77250, 106.69805)
+    @Volatile private var curPos: LatLon? = null
     @Volatile private var curHeading = 0f
     @Volatile private var curSpeedKmh = 0
     @Volatile private var destPos: LatLon? = null
@@ -120,6 +120,9 @@ class NavService : Service(), SensorEventListener {
         GMapNotificationListener.onGMapChanged = {
             forceNextFrame()
         }
+
+        // Lay ngay vi tri hien tai khi service khoi tao (khong dung vi tri mac dinh Cho Ben Thanh)
+        seedLastKnownLocation()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -130,6 +133,8 @@ class NavService : Service(), SensorEventListener {
                 useWifi = false
                 wifiSender.close()
                 bleSender.startScanAndConnect()
+                // Tu dong bat GPS ngay khi ket noi BLE de hien dung ban do vi tri hien tai tuc thi
+                if (!isSimulating) startGps()
                 ensureRenderLoop()
             }
             ACTION_CONNECT_WIFI -> {
@@ -182,16 +187,29 @@ class NavService : Service(), SensorEventListener {
             }
             ACTION_SET_DEST -> {
                 val destText = intent.getStringExtra(EXTRA_DEST_TEXT).orEmpty()
+                if (!isSimulating) startGps()
                 scope.launch {
+                    seedLastKnownLocation()
+                    var waitTries = 0
+                    while (curPos == null && waitTries < 10) {
+                        delay(400)
+                        seedLastKnownLocation()
+                        waitTries++
+                    }
+                    val origin = curPos
+                    if (origin == null) {
+                        updateStats("Chưa có tín hiệu GPS, hãy bật Vị trí rồi thử lại!")
+                        return@launch
+                    }
                     updateStats("Đang tìm điểm đến...")
-                    val resolved = GoogleMapsLinkParser.resolveDestination(destText)
+                    val resolved = GoogleMapsLinkParser.resolveDestination(destText, origin)
                     if (resolved == null) {
                         updateStats("Không tìm thấy địa điểm: $destText")
                         return@launch
                     }
                     destPos = resolved
                     updateStats("Đang tính các tuyến tới ${resolved.label}...")
-                    val routes = Router.fetchRoutes(curPos, resolved)
+                    val routes = Router.fetchRoutes(origin, resolved)
                     if (routes.isNotEmpty()) {
                         allRoutes = routes
                         routeIndex = 0
@@ -272,13 +290,31 @@ class NavService : Service(), SensorEventListener {
     }
 
     @SuppressLint("MissingPermission")
+    private fun seedLastKnownLocation() {
+        val lm = locationManager ?: return
+        try {
+            val candidates = listOfNotNull(
+                lm.getLastKnownLocation(LocationManager.GPS_PROVIDER),
+                lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER),
+                lm.getLastKnownLocation(LocationManager.PASSIVE_PROVIDER)
+            )
+            val best = candidates.maxByOrNull { it.time }
+            if (best != null) {
+                curPos = LatLon(best.latitude, best.longitude)
+                forceNextFrame()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    @SuppressLint("MissingPermission")
     private fun startGps() {
         isSimulating = false
         mode = "GPS + Google Maps"
         if (wakeLock?.isHeld == false) wakeLock?.acquire(6 * 60 * 60 * 1000L)
         val lm = locationManager ?: return
         try {
-            lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)?.let { updateLocation(it) }
+            seedLastKnownLocation()
             lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 1f, locListener, Looper.getMainLooper())
             if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
                 lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 2000L, 5f, locListener, Looper.getMainLooper())
@@ -354,10 +390,12 @@ class NavService : Service(), SensorEventListener {
         if (wakeLock?.isHeld == false) wakeLock?.acquire(60 * 60 * 1000L)
         simJob?.cancel()
         simJob = scope.launch {
+            val startPos = curPos ?: LatLon(10.77250, 106.69805)
+            curPos = startPos
             if (activeRoute == null) {
                 val demoDest = LatLon(10.77175, 106.70540, "Phố đi bộ Nguyễn Huệ")
                 destPos = demoDest
-                activeRoute = Router.fetchRoute(curPos, demoDest)
+                activeRoute = Router.fetchRoute(startPos, demoDest)
             }
             var idx = 0
             while (isActive) {
@@ -389,13 +427,14 @@ class NavService : Service(), SensorEventListener {
     }
 
     private fun shouldSendNow(): Boolean {
+        val pos = curPos ?: return false
         val now = System.currentTimeMillis()
         val minInterval = if (useWifi) 180L else 550L
         if (now - lastSentTime < minInterval) return false
         if (forceDirty) return true
 
         val prev = lastSentPos ?: return true
-        val moved = Router.haversineM(prev.lat, prev.lon, curPos.lat, curPos.lon)
+        val moved = Router.haversineM(prev.lat, prev.lon, pos.lat, pos.lon)
         val turned = angleDiff(curHeading, lastSentHeading)
         return moved > 2.0 || turned > 4f || (now - lastSentTime > 2500L)
     }
@@ -405,17 +444,19 @@ class NavService : Service(), SensorEventListener {
         renderJob = scope.launch {
             while (isActive) {
                 if (shouldSendNow()) {
+                    val pos = curPos ?: continue
                     forceDirty = false
-                    val pos = curPos
                     val gmap = GMapNotificationListener.activeManeuver
-                    // Luon ve vet duong xanh activeRoute (ke ca khi dong bo GMap) de nguoi dung nhin ro nhanh da chon
+                    // Dong nhat 100% voi Google Maps: khi Google Maps dang dan duong, an vet OSRM o che do Ve giua
+                    // de khong bi 1 ben chi re trai, 1 ben ve di thang. (Che do Tong quan van hien vet tong the.)
+                    val routeForFollow = if (gmap != null) null else activeRoute
                     val maneuver = gmap ?: Router.nextManeuver(pos, activeRoute)
                     val limit = speedLimitProvider.currentLimitKmh
 
                     val (preview, jpg) = if (overviewMode) {
                         renderer.renderOverview(pos, curSpeedKmh, limit, activeRoute, maneuver, darkMode, altRoutes = allRoutes)
                     } else {
-                        renderer.render(pos, curHeading, curSpeedKmh, limit, activeRoute, maneuver, userZoomScale, darkMode)
+                        renderer.render(pos, curHeading, curSpeedKmh, limit, routeForFollow, maneuver, userZoomScale, darkMode)
                     }
                     latestPreview = preview
 
