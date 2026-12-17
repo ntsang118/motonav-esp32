@@ -1,18 +1,166 @@
 package com.motonav.app
 
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.math.*
 
+/**
+ * Tinh tuyen duong uu tien che do XE MAY (Valhalla motorcycle, mien phi 100%, di duoc hem,
+ * tranh cao toc/tram thu phi, ho tro 3 tuyen thay the + tieng Viet).
+ * Tu dong du phong sang OSRM neu may chu Valhalla ban.
+ */
 object Router {
 
     fun fetchRoute(from: LatLon, to: LatLon): RouteData? = fetchRoutes(from, to).firstOrNull()
 
-    /**
-     * Lay danh sach toi da 3 tuyen duong thay the (VD: nhanh QL20, nhanh AH17...) tu OSRM.
-     */
     fun fetchRoutes(from: LatLon, to: LatLon): List<RouteData> {
+        val valhalla = fetchValhallaMotorcycleRoutes(from, to)
+        if (valhalla.isNotEmpty()) return valhalla
+        return fetchOsrmRoutes(from, to)
+    }
+
+    private fun fetchValhallaMotorcycleRoutes(from: LatLon, to: LatLon): List<RouteData> {
+        val payload = JSONObject().apply {
+            put("locations", JSONArray().apply {
+                put(JSONObject().put("lat", from.lat).put("lon", from.lon))
+                put(JSONObject().put("lat", to.lat).put("lon", to.lon))
+            })
+            put("costing", "motorcycle")
+            put("costing_options", JSONObject().apply {
+                put("motorcycle", JSONObject().apply {
+                    put("use_highways", 0.3)
+                    put("use_tolls", 0.2)
+                })
+            })
+            put("alternates", 2)
+            put("directions_options", JSONObject().apply {
+                put("units", "kilometers")
+                put("language", "vi-VN")
+            })
+        }
+
+        val conn = (URL("https://valhalla1.openstreetmap.de/route").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 10000
+            readTimeout = 10000
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            setRequestProperty("User-Agent", "MotoNavESP32/1.0")
+        }
+
+        return try {
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload.toString()) }
+            if (conn.responseCode != 200) return emptyList()
+            val json = JSONObject(conn.inputStream.bufferedReader().readText())
+            val out = ArrayList<RouteData>()
+            val destLabel = to.label.ifEmpty { "Điểm đến" }
+
+            json.optJSONObject("trip")?.let { trip ->
+                parseValhallaTrip(trip, destLabel)?.let { out.add(it) }
+            }
+            val alts = json.optJSONArray("alternates")
+            if (alts != null) {
+                for (i in 0 until alts.length()) {
+                    val altTrip = alts.optJSONObject(i)?.optJSONObject("trip") ?: continue
+                    parseValhallaTrip(altTrip, destLabel)?.let { out.add(it) }
+                }
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun parseValhallaTrip(trip: JSONObject, destLabel: String): RouteData? {
+        val legs = trip.optJSONArray("legs") ?: return null
+        if (legs.length() == 0) return null
+        val leg = legs.getJSONObject(0)
+        val shape = leg.optString("shape", "")
+        if (shape.isEmpty()) return null
+
+        val coords = decodePolyline6(shape)
+        if (coords.size < 2) return null
+
+        val steps = ArrayList<RouteStep>()
+        val maneuvers = leg.optJSONArray("maneuvers")
+        if (maneuvers != null) {
+            for (i in 0 until maneuvers.length()) {
+                val m = maneuvers.getJSONObject(i)
+                val idx = m.optInt("begin_shape_index", 0).coerceIn(0, coords.lastIndex)
+                val pt = coords[idx]
+                val mType = m.optInt("type", 0)
+                val (typeStr, modStr) = mapValhallaManeuver(mType)
+                val streets = m.optJSONArray("street_names")
+                val streetName = if (streets != null && streets.length() > 0) {
+                    streets.optString(0, "")
+                } else {
+                    m.optString("instruction", "").trimEnd('.')
+                }
+                steps.add(RouteStep(pt.lat, pt.lon, typeStr, modStr, streetName))
+            }
+        }
+
+        val summary = trip.optJSONObject("summary")
+        val distMeters = (summary?.optDouble("length", 0.0) ?: 0.0) * 1000.0
+        val durationSec = summary?.optDouble("time", 0.0) ?: 0.0
+        return RouteData(coords, steps, distMeters, durationSec, destLabel)
+    }
+
+    private fun mapValhallaManeuver(t: Int): Pair<String, String> = when (t) {
+        4, 5, 6 -> Pair("arrive", "")
+        9 -> Pair("turn", "slight right")
+        10, 11 -> Pair("turn", "right")
+        12, 13 -> Pair("turn", "uturn")
+        14, 15 -> Pair("turn", "left")
+        16 -> Pair("turn", "slight left")
+        18, 20, 23 -> Pair("turn", "slight right")
+        19, 21, 24 -> Pair("turn", "slight left")
+        else -> Pair("continue", "straight")
+    }
+
+    /**
+     * Giai ma chuoi Encoded Polyline do chinh xac 6 (1e6) cua Valhalla.
+     */
+    private fun decodePolyline6(encoded: String): List<LatLon> {
+        val poly = ArrayList<LatLon>()
+        var index = 0
+        val len = encoded.length
+        var lat = 0
+        var lon = 0
+
+        while (index < len) {
+            var b: Int
+            var shift = 0
+            var result = 0
+            do {
+                b = encoded[index++].code - 63
+                result = result or ((b and 0x1f) shl shift)
+                shift += 5
+            } while (b >= 0x20 && index < len)
+            val dLat = if ((result and 1) != 0) (result shr 1).inv() else (result shr 1)
+            lat += dLat
+
+            shift = 0
+            result = 0
+            do {
+                b = encoded[index++].code - 63
+                result = result or ((b and 0x1f) shl shift)
+                shift += 5
+            } while (b >= 0x20 && index < len)
+            val dLon = if ((result and 1) != 0) (result shr 1).inv() else (result shr 1)
+            lon += dLon
+
+            poly.add(LatLon(lat / 1e6, lon / 1e6))
+        }
+        return poly
+    }
+
+    private fun fetchOsrmRoutes(from: LatLon, to: LatLon): List<RouteData> {
         val url = "https://router.project-osrm.org/route/v1/driving/" +
                 "${from.lon},${from.lat};${to.lon},${to.lat}" +
                 "?alternatives=3&overview=full&geometries=geojson&steps=true"
@@ -93,13 +241,9 @@ object Router {
         return ((Math.toDegrees(atan2(y, x)) + 360.0) % 360.0).toFloat()
     }
 
-    /**
-     * Khoang cach ngan nhat tu vi tri xe den tuyen duong (de phat hien di lac -> Auto Re-route).
-     */
     fun distanceToRouteMeters(pos: LatLon, route: RouteData): Double {
         if (route.coords.isEmpty()) return 0.0
         var minD = Double.MAX_VALUE
-        // Lay mau moi 2 diem cho nhanh
         var i = 0
         while (i < route.coords.size) {
             val c = route.coords[i]
@@ -114,7 +258,6 @@ object Router {
         if (route == null || route.steps.isEmpty()) {
             return NextManeuver(0, "MotoNav Sẵn sàng", TurnArrow.STRAIGHT)
         }
-        // Tim step gan nhat phia truoc (> 12m)
         var best = route.steps.last()
         var minD = Double.MAX_VALUE
         for (s in route.steps) {
